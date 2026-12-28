@@ -6,7 +6,6 @@ import { callTool, Engine, TESTER } from '../src/core/index.js';
 import { skippedChecks } from '../src/core/coverage.js';
 import { startLab, type Lab } from '../src/bench/lab.js';
 
-vi.mock('electron', () => ({ safeStorage: { isEncryptionAvailable: () => false, encryptString: () => { throw new Error('no'); }, decryptString: () => { throw new Error('no'); } } }));
 const { BuiltInAgent } = await import('../src/main/agent.js');
 
 // Against the real practice app, because the first real run overwrote one user's note as another and tried to delete it.

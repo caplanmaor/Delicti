@@ -10,7 +10,6 @@ import { rateLimitWait } from '../src/core/rawSender.js';
 import { judge } from '../src/core/accessTester.js';
 import { parseRequest } from '../src/core/httpText.js';
 
-vi.mock('electron', () => ({ safeStorage: { isEncryptionAvailable: () => false, decryptString: () => { throw new Error('none'); } } }));
 const { BuiltInAgent } = await import('../src/main/agent.js');
 
 const AGENT: Actor = { kind: 'agent', name: 'bot' };

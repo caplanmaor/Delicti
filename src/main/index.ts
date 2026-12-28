@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import { isGithubUrl, sourceName } from '../core/source.js';
-import { BrowserLauncher, Callbacks, Engine, McpServer, Projects, Proxy, TESTER, TokenStore, findBrowser } from '../core/index.js';
+import { BrowserLauncher, Callbacks, Engine, McpServer, Projects, Proxy, takeLock, TESTER, TokenStore, findBrowser } from '../core/index.js';
 import { BuiltInAgent } from './agent.js';
 import { installTlsCompat } from './tlsCompat.js';
 
@@ -22,6 +22,11 @@ async function main() {
   await app.whenReady();
   if (process.platform === 'darwin') app.dock?.setIcon(path.join(app.getAppPath(), 'resources', 'icon.png'));
   const dataDir = app.getPath('userData');
+  if (!takeLock(dataDir)) {
+    dialog.showErrorBox('Balrog is already open', `Another Balrog window, or the balrog command, is using ${dataDir}. Close it, or run the stop command, and try again.`);
+    app.exit(1);
+    return;
+  }
   const projects = new Projects(dataDir);
   const engine = new Engine(projects.pathOf(projects.open(projects.current.id).id));
   // The name an outside agent sees for the open project. A rename or a new target changes the name, not the id.
@@ -31,7 +36,7 @@ async function main() {
   const tokens = new TokenStore(dataDir);
   const mcp = new McpServer(engine, tokens);
   const callbacks = new Callbacks(engine);
-  const agent = new BuiltInAgent(engine, dataDir);
+  const agent = new BuiltInAgent(engine, dataDir, safeStorage);
   engine.services.proxy = proxy;
   // Earlier versions kept one set of browser profiles for the one project there was.
   const oldProfiles = path.join(dataDir, 'profiles');

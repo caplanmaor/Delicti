@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
-import { safeStorage } from 'electron';
 import { callTool, INSTRUCTIONS, listTools, type Engine } from '../core/index.js';
 import { unfinishedWork } from '../core/coverage.js';
 import { compactClaude, compactHistory, FROM_BALROG, memoryOf, TESTER_SAYS, type HistoryMessage } from '../core/memory.js';
@@ -13,6 +12,10 @@ export interface ChatItem {
   text: string;
   action?: { name: string; status: string; reason: string | null; tool: string; leadId?: number; ref?: { kind: 'request' | 'tab' | 'finding' | 'approval'; id: number } };
 }
+
+/** Where a saved key is kept encrypted. The app passes the operating system's store; without one, keys come from the environment only. */
+export interface KeyVault { isEncryptionAvailable(): boolean; encryptString(s: string): Buffer; decryptString(b: Buffer): string }
+const NO_VAULT: KeyVault = { isEncryptionAvailable: () => false, encryptString: () => { throw new Error('No key store.'); }, decryptString: () => { throw new Error('No key store.'); } };
 
 export type Provider = 'openrouter' | 'anthropic';
 const AGENT_NAME = 'built-in';
@@ -39,7 +42,7 @@ export class BuiltInAgent {
   /** Tester messages that arrived while a step was running. They join the conversation at the next safe point. */
   private pending: string[] = [];
 
-  constructor(private engine: Engine, private dataDir: string) {
+  constructor(private engine: Engine, private dataDir: string, private vault: KeyVault = NO_VAULT) {
     this.reload();
   }
 
@@ -93,7 +96,7 @@ export class BuiltInAgent {
   }
   private keyFile(p: Provider) { return path.join(this.dataDir, `${p}.key`); }
   private key(p: Provider): string | null {
-    try { return safeStorage.decryptString(fs.readFileSync(this.keyFile(p))); } catch { /* none saved */ }
+    try { return this.vault.decryptString(fs.readFileSync(this.keyFile(p))); } catch { /* none saved */ }
     return (p === 'anthropic' ? process.env.ANTHROPIC_API_KEY : process.env.OPENROUTER_API_KEY) || null;
   }
   provider(): Provider {
@@ -105,8 +108,8 @@ export class BuiltInAgent {
   setKey(key: string) {
     const file = this.keyFile(this.provider());
     if (!key.trim()) { fs.rmSync(file, { force: true }); return; }
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('The operating system credential store is not available, so the key was not saved.');
-    fs.writeFileSync(file, safeStorage.encryptString(key.trim()), { mode: 0o600 });
+    if (!this.vault.isEncryptionAvailable()) throw new Error('The operating system credential store is not available, so the key was not saved.');
+    fs.writeFileSync(file, this.vault.encryptString(key.trim()), { mode: 0o600 });
   }
   private model(): string { const p = this.provider(); return this.pref(`agent.model.${p}`, DEFAULT_MODEL[p]); }
   settings() {

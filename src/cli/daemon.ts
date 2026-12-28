@@ -1,0 +1,125 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { Callbacks } from '../core/aiPack.js';
+import { Engine } from '../core/engine.js';
+import { takeLock } from '../core/lock.js';
+import { McpServer, TokenStore } from '../core/mcp.js';
+import { Projects } from '../core/projects.js';
+import { TESTER, type ScopeRule } from '../core/types.js';
+import { Approvals, parseTarget } from './targets.js';
+
+export const CLIENT = 'cli';
+export interface DaemonInfo { pid: number; port: number; token: string; started: number; root: string }
+export const infoFile = (dataDir: string) => path.join(dataDir, 'daemon.json');
+/** Nobody left a test running on purpose for this long. */
+const IDLE_MS = 8 * 3_600_000;
+const labelOf = (r: ScopeRule) => `${r.host}:${r.port ?? '*'}`;
+
+/** The background process: holds the open project, the limits and the pace, so that separate commands act as one tester. */
+export async function startDaemon(dataDir: string, onStop: () => void, idleMs = IDLE_MS) {
+  const release = takeLock(dataDir);
+  if (!release) throw new Error(`Balrog is already open on ${dataDir}. Close its window, or run the stop command, and try again.`);
+  const projects = new Projects(dataDir);
+  const engine = new Engine(projects.pathOf(projects.current.id));
+  const callbacks = new Callbacks(engine);
+  const tokens = new TokenStore(dataDir);
+  const approvals = new Approvals(dataDir);
+  /** Set once a start command chose the project. Until then the one that was open last is only loaded, not in use. */
+  let active = false, lastUse = Date.now();
+
+  const targetOf = () => { const r = engine.scope.include; return r.length ? `${labelOf(r[0])}${r.length > 1 ? ` +${r.length - 1}` : ''}` : null; };
+  const nameProject = () => { const p = projects.current; engine.project = { id: p.id, name: p.name ?? p.target ?? 'New project' }; };
+  const tester = async (name: string, params: unknown) => { const r = await engine.dispatch(TESTER, name, params); if (r.status !== 'ok') throw new Error(r.message ?? r.status); return r.result as any; };
+  const use = (id: string) => { if (id !== projects.current.id) engine.open(projects.pathOf(projects.open(id).id)); active = true; nameProject(); };
+  /** A project is reopened with the permission it has today, not the one it had when it was made. */
+  const checkAll = (rules: ScopeRule[]) => { for (const r of rules) approvals.check(parseTarget(`${r.scheme ?? 'https'}://${r.host}${r.port ? `:${r.port}` : ''}`)); };
+  const info = () => ({ active, project: engine.project, target: targetOf(), scope: engine.scope.include.map(labelOf), file: projects.pathOf(projects.current.id), depth: engine.depth, callbacks: callbacks.port, pid: process.pid });
+
+  const ops: Record<string, (p: any) => unknown> = {
+    info,
+    async open(p: { target?: string; fresh?: boolean; name?: string; source?: string }) {
+      const t = p.target ? parseTarget(p.target) : null;
+      if (t) approvals.check(t);
+      const mine = active && t && engine.scope.include.some((r) => labelOf(r) === t.label);
+      if (active && t && !mine) throw new Error(`Already testing ${targetOf()}. To test ${t.url} as well, use: scope add ${t.url}. To test it on its own, run stop first.`);
+      if (active && p.fresh) throw new Error('A test is open. Run stop first, then start --new.');
+      if (!mine && !(active && !t)) {
+        const known = p.fresh ? undefined : t ? projects.list().find((x) => x.target === t.label || x.target?.startsWith(`${t.label} +`)) : projects.list().find((x) => x.target);
+        if (!t && !known) throw new Error('Nothing to continue. Say what to test, such as: start http://localhost:3000');
+        if (known) {
+          const was = projects.current.id;
+          use(known.id);
+          try { checkAll(engine.scope.include); } catch (err) { active = false; if (was !== known.id) engine.open(projects.pathOf(projects.open(was).id)); throw err; }
+        } else {
+          const blank = !engine.scope.include.length && !projects.current.target;
+          use(blank ? projects.current.id : projects.create().id);
+          await tester('scope.set', { include: [t!.rule], exclude: [] });
+        }
+      }
+      if (p.name) projects.rename(projects.current.id, p.name);
+      if (p.source) await tester('source.add', { path: path.resolve(p.source) });
+      projects.note(targetOf()); nameProject();
+      return info();
+    },
+    async addScope(p: { target: string }) {
+      const t = parseTarget(p.target);
+      approvals.check(t);
+      if (!engine.scope.include.some((r) => labelOf(r) === t.label && r.scheme === t.rule.scheme)) await tester('scope.set', { ...engine.scope, include: [...engine.scope.include, t.rule] });
+      projects.note(targetOf()); nameProject();
+      return info();
+    },
+    /** Narrowing what may be tested needs nobody. */
+    async removeScope(p: { target: string }) {
+      const t = parseTarget(p.target);
+      const include = engine.scope.include.filter((r) => !(labelOf(r) === t.label && r.scheme === t.rule.scheme));
+      if (include.length === engine.scope.include.length) throw new Error(`${t.url} is not in scope.`);
+      await tester('scope.set', { ...engine.scope, include });
+      projects.note(targetOf()); nameProject();
+      return info();
+    },
+    async depth(p: { depth: string }) { await tester('task.setDepth', { depth: p.depth }); return info(); },
+    // The command asks the person to type before it sends any of these.
+    async limit(p: { maxRequests: number }) { await tester('task.setLimits', { ...engine.task.limits!, maxRequests: p.maxRequests }); return engine.task; },
+    async changeOthers(p: { on: boolean }) { await tester('task.setChangeOthers', { on: p.on }); return {}; },
+    async decide(p: { id: number; approve: boolean }) { await tester('approvals.decide', p); return {}; },
+    stop() { setTimeout(() => { void stop(); }, 50); return {}; },
+  };
+
+  tokens.revoke(CLIENT);
+  const token = tokens.create(CLIENT);
+  const mcp = new McpServer(engine, tokens, async (client, op, params) => {
+    lastUse = Date.now();
+    if (client !== CLIENT) throw new Error('Only the balrog command may do this.');
+    const fn = Object.hasOwn(ops, op) ? ops[op] : null;
+    if (!fn) throw new Error(`Unknown operation: ${op}`);
+    if (!active && !['info', 'open', 'stop'].includes(op)) throw new Error('No test is open. Run start first.');
+    return fn(params ?? {});
+  }, () => { lastUse = Date.now(); return active; });
+
+  let stopping = false;
+  const idle = setInterval(() => { if (Date.now() - lastUse > idleMs) void stop(); }, Math.min(60_000, idleMs));
+  idle.unref();
+  async function stop() {
+    if (stopping) return;
+    stopping = true;
+    clearInterval(idle);
+    for (const r of engine.running.values()) r.cancelled = true;
+    tokens.revoke(CLIENT);
+    await Promise.race([Promise.all([mcp.stop(), callbacks.stop()]), new Promise((r) => setTimeout(r, 1000))]);
+    projects.note(targetOf());
+    engine.close();
+    // Last, because the stop command waits for it, and a new start may follow right after.
+    fs.rmSync(infoFile(dataDir), { force: true });
+    release!();
+    onStop();
+  }
+
+  await mcp.start(0);
+  await callbacks.start(0);
+  // Balrog must not end up testing itself.
+  engine.ownPorts.add(mcp.port!).add(callbacks.port!);
+  const file = infoFile(dataDir);
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ pid: process.pid, port: mcp.port, token, started: Date.now(), root: process.cwd() }), { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+  return { stop, engine, port: mcp.port! };
+}

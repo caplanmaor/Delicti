@@ -10,11 +10,13 @@ You can watch it work, take over at any point with F9, or ignore the AI and use 
 
 ![A confirmed finding: Dave's session returns Carol's ticket](docs/finding.png)
 
+The Coverage view shows which checks were made on each endpoint and which weren't, worked out from the requests that were sent. When something is found, Balrog looks for the same problem in the endpoints next to it.
+
 Every finding keeps the requests that prove it. You can retest it after a fix, or export everything as a Markdown report with curl commands.
 
 ## Running it
 
-You'll need Node 22.12+ and Chrome, Edge or Chromium. There's no installer yet, and so far it's only been tested on Windows.
+You'll need Node 22.13+ and Chrome, Edge or Chromium. There's no installer yet, and so far it's only been tested on Windows.
 
 ```sh
 git clone https://github.com/caplanmaor/balrog.git
@@ -29,6 +31,21 @@ Add an OpenRouter or Claude API key in Settings to use the agent. If you'd rathe
 To see it in action, start the vulnerable practice apps with `node scripts/vuln-lab.mjs` and tell the agent:
 
 > Test http://127.0.0.1:4020. Accounts: alice / alice-pass-1 and bob / bob-pass-2.
+
+## From the terminal
+
+Balrog also works without the window, so a coding agent can use it on its own. Tell Claude Code, or any agent with a terminal:
+
+> Clone https://github.com/caplanmaor/balrog, then use it to test the app running on localhost:3000.
+
+[AGENTS.md](AGENTS.md) tells the agent what to do. You can type the same commands yourself:
+
+```sh
+node bin/balrog.mjs start http://localhost:3000
+node bin/balrog.mjs help
+```
+
+An app on your own computer can be tested straight away. For anything else, Balrog asks you to approve the address in your own terminal first. [docs/cli.md](docs/cli.md) covers that, and running a test in CI.
 
 ## Before you point it at something real
 

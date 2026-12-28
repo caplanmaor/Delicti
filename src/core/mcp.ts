@@ -117,7 +117,11 @@ export async function callTool(engine: Engine, client: string, name: string, arg
 export class McpServer {
   private server: http.Server | null = null;
   port: number | null = null;
-  constructor(private engine: Engine, readonly tokens: TokenStore) {}
+  /**
+   * `control` serves the balrog command's own operations, such as opening a project. `ready` says whether tools may be used yet.
+   * The desktop app passes neither.
+   */
+  constructor(private engine: Engine, readonly tokens: TokenStore, private control?: (client: string, op: string, params: unknown) => Promise<unknown>, private ready: () => boolean = () => true) {}
 
   async start(port = 8765) {
     if (this.server) return;
@@ -140,7 +144,8 @@ export class McpServer {
     // A web page must never reach this server, whatever name it resolved to get here.
     const host = (req.headers.host ?? '').replace(/:\d+$/, '');
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(host) || req.headers.origin) return send(403, { error: 'Forbidden' });
-    if (new URL(req.url ?? '/', 'http://x').pathname !== '/mcp') return send(404, { error: 'Not found' });
+    const where = new URL(req.url ?? '/', 'http://x').pathname;
+    if (where !== '/mcp' && !(where === '/control' && this.control)) return send(404, { error: 'Not found' });
     const auth = /^Bearer (.+)$/.exec(req.headers.authorization ?? '');
     const client = auth ? this.tokens.verify(auth[1].trim()) : null;
     if (!client) { res.writeHead(401, { 'www-authenticate': 'Bearer' }); return res.end(); }
@@ -153,6 +158,12 @@ export class McpServer {
     try { msg = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {
       return send(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
     }
+    if (where === '/control') {
+      try { return send(200, { result: await this.control!(client, String(msg?.op), msg?.params) }); } catch (err) {
+        return send(200, { error: err instanceof Error ? err.message : String(err), needsPerson: !!(err as { needsPerson?: boolean }).needsPerson });
+      }
+    }
+    if (!this.ready()) return send(200, { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32000, message: 'No test is open. Run start first.' } });
     const batch = Array.isArray(msg);
     const replies = (await Promise.all((batch ? msg : [msg]).map((m: any) => this.rpc(m, client)))).filter((r) => r !== null);
     if (!replies.length) return send(202);

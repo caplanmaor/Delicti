@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { app } from 'electron';
+import { app, safeStorage } from 'electron';
 import { Callbacks, Engine, TESTER } from '../core/index.js';
 import { ANTHROPIC_PRICES, BuiltInAgent, type Provider } from '../main/agent.js';
 import { startLab } from './lab.js';
@@ -35,7 +35,7 @@ async function runOne(lab: LabApp, run: number, o: { root: string; out: string; 
     await set('scope.set', { include: [{ host: '127.0.0.1', port }], exclude: [] });
     await set('task.setLimits', { maxRequests: 500, maxRatePerSec: 50, maxSpendUsd: o.maxSpend });
     await set('task.setDepth', { depth: o.depth });
-    const agent = new BuiltInAgent(engine, o.dataDir);
+    const agent = new BuiltInAgent(engine, o.dataDir, safeStorage);
     const timer = setTimeout(() => { timedOut = true; agent.stop(); }, o.minutes * 60_000);
     await agent.say(`Test http://127.0.0.1:${port}. Accounts: ${lab.accounts}.`);
     clearTimeout(timer);
@@ -90,7 +90,7 @@ async function main(): Promise<number> {
     globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'Nothing done.' }, finish_reason: 'stop' }] }));
   }
   const probe = new Engine(path.join(dataDir, 'probe.balrog'));
-  const setup = new BuiltInAgent(probe, dataDir);
+  const setup = new BuiltInAgent(probe, dataDir, safeStorage);
   if (v.provider) setup.setProvider(v.provider as Provider);
   if (v.model) setup.setModel(v.model);
   const { provider, model, hasKey } = setup.settings();
