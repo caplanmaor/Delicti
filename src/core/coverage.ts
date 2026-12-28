@@ -2,7 +2,7 @@ import type { Engine } from './engine.js';
 import type { Finding, RequestSummary } from './types.js';
 import type { Store } from './store.js';
 import { inScope, SAFE_METHODS } from './scope.js';
-import { endpointKeys, endpointOf, graphOf, STATIC } from './leads.js';
+import { endpointKeys, endpointOf, graphOf, startPageReplies, STATIC } from './leads.js';
 import { authHeadersOf } from './accessTester.js';
 
 /**
@@ -113,7 +113,8 @@ export function coverageOf(e: Engine): Coverage {
   const sent = e.store.allRequests().filter((r) => inScope(e.scope, `${r.scheme}://${r.host}:${r.port}${r.path}`));
   const every = new Map<string, RequestSummary[]>();
   for (const r of sent) { const k = keyOf(r); const had = every.get(k); if (had) had.push(r); else every.set(k, [r]); }
-  const byPath = [...every].filter(([k, rs]) => !STATIC.test(k) && !k.includes('/../') && rs.some((r) => r.status !== null && r.status !== 404));
+  const same = startPageReplies(e.store);
+  const byPath = [...every].filter(([k, rs]) => !STATIC.test(k) && !k.includes('/../') && rs.some((r) => r.status !== null && r.status !== 404 && !same.has(r.id)));
 
   const users = Object.keys(e.identities).filter((n) => Object.keys(e.identities[n].auth).length);
   const confirmed = e.store.listFindings().filter((f) => f.status === 'confirmed');

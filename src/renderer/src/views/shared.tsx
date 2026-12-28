@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAgent, toast } from '../api';
 import { Icon, IconButton } from '../icons';
 
@@ -144,6 +144,14 @@ export function HttpText({ text, empty, marks, title, fold, raw }: { text: strin
   const [shown, setShown] = useState(false);
   const p = useMemo(() => parse(text ?? '', pretty), [text, pretty]);
   const hl = useMemo(() => { const ms = (marks ?? []).filter(Boolean); return ms.length ? new RegExp(`(${ms.map((m) => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`) : null; }, [marks?.join('\u0000')]);
+  // A long response opens at what proved the finding, not at its first line.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const mark = box.current?.querySelector('mark'), pane = box.current?.closest('.ev-scroll');
+    if (!mark || !pane) return;
+    const down = mark.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+    if (down > pane.clientHeight - 40) pane.scrollTop += down - pane.clientHeight / 2;
+  }, [text, hl]);
   if (!text) return <div className="empty">{empty ?? 'Nothing yet'}</div>;
 
   let hidden = 0;
@@ -165,7 +173,7 @@ export function HttpText({ text, empty, marks, title, fold, raw }: { text: strin
   );
   let n = 0;
   return (
-    <div className="code">
+    <div className="code" ref={box}>
       <div className="code-bar">
         <span className="code-title">{title}</span>
         {p.canPretty && <div className="seg"><button className={pretty ? 'on' : ''} onClick={() => setPretty(true)}>Pretty</button><button className={pretty ? '' : 'on'} onClick={() => setPretty(false)}>Raw</button></div>}

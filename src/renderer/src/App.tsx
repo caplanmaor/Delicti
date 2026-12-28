@@ -40,7 +40,7 @@ export function App() {
   const [task] = useLive<any>(() => act('task.get'), ['task']);
   const [info] = useLive<any>(() => app('info'), ['proxy']);
   const [agentState] = useLive<any>(() => app('agent.settings'), ['chat']);
-  const [project, reloadProject] = useLive<any>(() => act('project.info'), ['settings']);
+  const [project, reloadProject] = useLive<any>(() => act('project.info'), ['settings', 'scope']);
   const [waiting] = useLive<any[]>(() => act('approvals.list', { status: 'pending' }), ['approvals']);
 
   // The agent never switches tabs: it leaves a badge and the tester decides when to look.
@@ -167,7 +167,8 @@ export function App() {
 
       <div className="toasts">{toasts.map((t) => <div key={t.id} className="toast">{t.msg}</div>)}</div>
       {palette && <Palette commands={commands} close={() => setPalette(false)} />}
-      {project && !project.permissionConfirmed && (
+      {/* A test started from the command line already has its target. */}
+      {project && !project.permissionConfirmed && !project.hasTargets && (
         <div className="modal-back">
           <div className="modal">
             <h2>What are you testing?</h2>

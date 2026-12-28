@@ -69,7 +69,7 @@ export function registerActions(e: Engine) {
   e.define({
     name: 'project.info', tool: 'settings', effect: 'read', schema: none,
     description: 'The open project (its id changes when the tester opens another one, and everything you were working on stays behind in the old one), whether permission to test was confirmed, and hosts passed through without interception.',
-    run: (e) => ({ result: { project: e.project, permissionConfirmed: e.store.kvGet('permissionConfirmed', false), passthroughHosts: e.store.kvGet<string[]>('passthroughHosts', []) } }),
+    run: (e) => ({ result: { project: e.project, permissionConfirmed: e.store.kvGet('permissionConfirmed', false), hasTargets: e.scope.include.length > 0, passthroughHosts: e.store.kvGet<string[]>('passthroughHosts', []) } }),
   });
   e.define({
     name: 'project.confirmPermission', tool: 'settings', effect: 'control', schema: none,

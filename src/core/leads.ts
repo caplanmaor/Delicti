@@ -83,6 +83,21 @@ export interface GraphView {
   endpoints: EndpointView[];
 }
 
+const SAME_PAGE = 3;
+
+/**
+ * Many apps answer every address they do not know with their start page and a 200. When the Bulk Sender guessed several
+ * different addresses and got exactly the same page, those guesses found nothing: they are not endpoints.
+ * Returns the requests that only got that page. What the browser opened, and the start page itself, always count.
+ */
+export function startPageReplies(store: Store): Set<number> {
+  const pages = store.htmlPages();
+  const keyOf = (p: { host: string; port: number; body: string }) => `${p.host}:${p.port} ${p.body}`;
+  const guessed = new Map<string, Set<string>>();
+  for (const p of pages) if (p.source === 'bulk') guessed.set(keyOf(p), (guessed.get(keyOf(p)) ?? new Set()).add(endpointOf(p.path)));
+  return new Set(pages.filter((p) => p.source !== 'proxy' && endpointOf(p.path) !== '/' && (guessed.get(keyOf(p))?.size ?? 0) >= SAME_PAGE).map((p) => p.id));
+}
+
 /** How a recorded request maps to its endpoint on the map. Shared, so that the map and the coverage never disagree. */
 export function endpointKeys(store: Store, scope: Scope) {
   const scoped = scope.include.length > 0;
@@ -116,11 +131,17 @@ export function graphOf(store: Store, scope: Scope): GraphView {
     if (!e) byPath.set(path, (e = { path, seen: 0, requests: 0, firstRequestId: null, leadIds: [] }));
     return e;
   };
+  const nothing = new Map<string, number>();
+  const same = startPageReplies(store);
+  if (same.size) for (const r of store.allRequests()) if (same.has(r.id)) { const k = `${r.host}:${r.port}${r.path}`; nothing.set(k, (nothing.get(k) ?? 0) + 1); }
+  const foundAt = new Map<string, number>();
+  for (const r of counts) { const k = `${r.host}:${r.port}${r.path}`; foundAt.set(k, (foundAt.get(k) ?? 0) + r.found); }
   for (const r of counts) {
     const bare = fold(endpointOf(r.path));
     if (r.leadId === null && STATIC.test(bare)) continue;
     const path = keyOf(r, bare);
-    if (r.found) exists.add(path);
+    const raw = `${r.host}:${r.port}${r.path}`;
+    if (r.found && foundAt.get(raw)! > (nothing.get(raw) ?? 0)) exists.add(path);
     const e = at(path);
     e.seen += r.n;
     if (e.firstRequestId === null || r.firstId < e.firstRequestId) e.firstRequestId = r.firstId;

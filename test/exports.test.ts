@@ -5,6 +5,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { callTool, Engine, TESTER } from '../src/core/index.js';
+import { coverageOf } from '../src/core/coverage.js';
+import { graphOf } from '../src/core/leads.js';
 import { zipText } from '../src/core/zip.js';
 
 function zip(files: Record<string, string | Buffer>, opts: { size?: number; stored?: boolean } = {}): Buffer {
@@ -87,5 +89,29 @@ describe('against an app that exports a zip and takes invitations', () => {
     expect((await send('POST /api/invitations/INVITETOKEN0123456789', 'bob')).status).toBe('ok');
     expect((await send('POST /api/invitations/SOMEONEELSES0123456789', 'bob')).status).toBe('blocked');
     expect((await send('DELETE /api/users/INVITETOKEN0123456789', 'bob')).status).toBe('blocked');
+  });
+});
+
+describe('an app that answers everything with its start page', () => {
+  it('does not turn guessed addresses into endpoints', async () => {
+    const page = '<!doctype html><title>App</title>';
+    const server = http.createServer((req, res) => {
+      res.setHeader('content-type', 'text/html');
+      res.end(req.url === '/admin' ? '<!doctype html><title>Admin</title>' : page);
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    const e = new Engine(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-start-')), 'a.db'));
+    try {
+      await e.dispatch(TESTER, 'scope.set', { include: [{ host: '127.0.0.1', port }], exclude: [] });
+      await e.dispatch(TESTER, 'task.setLimits', { maxRequests: 100, maxRatePerSec: 100, maxSpendUsd: 1 });
+      const call = (name: string, args: Record<string, unknown>) => callTool(e, 'script', name, { reason: 'test', ...args }) as Promise<any>;
+      const bulk = await call('bulk_save', { title: 'Guesses', target: { scheme: 'http', host: '127.0.0.1', port }, raw: 'GET /§x§ HTTP/1.1\nHost: x\nConnection: close\n\n', type: 'sniper', payloadSets: [['.env', 'metrics', 'debug', 'backup', 'admin']] });
+      await call('bulk_run', { id: bulk.result.id });
+      for (let i = 0; i < 50 && e.store.allRequests().filter((r) => r.status !== null).length < 5; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(e.store.allRequests()).toHaveLength(5);
+      expect(coverageOf(e).rows.map((r) => r.path)).toEqual(['/admin']);
+      expect(graphOf(e.store, e.scope).endpoints.map((x) => x.path)).toEqual(['/admin']);
+    } finally { e.close(); server.close(); }
   });
 });

@@ -367,6 +367,10 @@ export class Store {
   pathCounts(): { scheme: string; host: string; port: number; path: string; leadId: number | null; n: number; firstId: number; found: number }[] {
     return this.db.prepare('SELECT scheme, host, port, path, lead_id AS leadId, count(*) AS n, min(id) AS firstId, sum(CASE WHEN status IS NOT NULL AND status NOT IN (404, 405) THEN 1 ELSE 0 END) AS found FROM requests GROUP BY scheme, host, port, path, lead_id').all() as any[];
   }
+  /** Pages answered with a plain 200, with a fingerprint of what they held. */
+  htmlPages(): { id: number; source: string; host: string; port: number; path: string; body: string }[] {
+    return this.db.prepare("SELECT id, source, host, port, path, resp_body AS body FROM requests WHERE status = 200 AND mime LIKE 'text/html%' AND resp_body IS NOT NULL AND method = 'GET'").all() as any[];
+  }
   deleteLead(id: number) { this.db.prepare('DELETE FROM leads WHERE id = ?').run(id); }
   /** What actually ran for each lead: requests sent, the time of the latest one, and findings by status. */
   leadActivity(): Map<number, { requests: number; lastTs: number; confirmed: number; byHand: number; needsReview: number; actions: number }> {
