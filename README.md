@@ -1,6 +1,6 @@
 # Delicti
 
-> **Early version (0.1.0).** Commands, reports and saved projects may still change between versions. It used to be called Balrog.
+> **Early version.** Commands, reports and saved projects may still change between versions. It used to be called Balrog.
 
 Delicti is an open source web security proxy with an AI agent built in. You give it a target and a couple of test accounts, and it maps the app, tries to break it, and shows you what it found.
 
@@ -57,6 +57,6 @@ Your projects stay on your computer, but whatever the agent reads goes to your m
 
 ## Contributing
 
-`npm run dev` starts the app with live reload and `npm test` runs the tests. `npm run bench` runs the agent against the practice apps with your own key and scores what it found; `npm run bench -- --help` lists the options. It's all TypeScript. Start with `src/core/engine.ts`, which every action goes through, whether it comes from you or an agent. Issues and pull requests are welcome.
+`npm run dev` starts the app with live reload and `npm test` runs the tests. `npm run bench` runs the agent against the practice apps with your own key and scores what it found; `npm run bench -- --help` lists the options. It's all TypeScript. Start with `src/core/engine.ts`, which every action goes through, whether it comes from you or an agent. Issues and pull requests are welcome. [docs/releasing.md](docs/releasing.md) explains how a new version goes out.
 
 Licensed under [Apache 2.0](LICENSE).

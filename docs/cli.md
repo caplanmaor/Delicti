@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: npm ci && (npm start &) && npx --yes wait-on http://localhost:3000
-      - run: npx --yes @caplanmaor/delicti@0.1.0 run http://localhost:3000 --max-spend 2 --out report.md
+      - run: npx --yes @caplanmaor/delicti@0.1 run http://localhost:3000 --max-spend 2 --out report.md
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DELICTI_ACCOUNTS: ${{ secrets.DELICTI_ACCOUNTS }} # such as: alice / password and bob / password

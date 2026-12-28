@@ -2,12 +2,15 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { z } from 'zod';
 import type { Engine } from './engine.js';
 
 interface TokenRecord { name: string; hash: string; created: number }
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+/** package.json is two folders up from here and from both builds. */
+const VERSION: string = createRequire(import.meta.url)('../../package.json').version;
 const toolName = (action: string) => action.replace(/\./g, '_');
 
 /** One revocable token per MCP client. Only hashes are kept on disk. */
@@ -184,7 +187,7 @@ export class McpServer {
       case 'initialize':
         return ok({
           protocolVersion: typeof m.params?.protocolVersion === 'string' ? m.params.protocolVersion : '2025-06-18',
-          capabilities: { tools: {} }, serverInfo: { name: 'delicti', version: '0.1.0' }, instructions: INSTRUCTIONS,
+          capabilities: { tools: {} }, serverInfo: { name: 'delicti', version: VERSION }, instructions: INSTRUCTIONS,
         });
       case 'ping': return ok({});
       case 'tools/list': return ok({ tools: listTools(this.engine) });
