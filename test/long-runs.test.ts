@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Engine, TESTER, type Actor } from '../src/core/index.js';
-import { compactHistory, FROM_BALROG, memoryOf, type HistoryMessage } from '../src/core/memory.js';
+import { compactHistory, FROM_DELICTI, memoryOf, type HistoryMessage } from '../src/core/memory.js';
 import { signInOf, signInResult, SignInGuard } from '../src/core/signInGuard.js';
 import { rateLimitWait } from '../src/core/rawSender.js';
 import { judge } from '../src/core/accessTester.js';
@@ -13,7 +13,7 @@ import { parseRequest } from '../src/core/httpText.js';
 const { BuiltInAgent } = await import('../src/main/agent.js');
 
 const AGENT: Actor = { kind: 'agent', name: 'bot' };
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-long-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-long-'));
 let engine: Engine, port = 0, n = 0;
 let logins: string[] = [], busy = 0, hits = 0, inFlight = 0, most = 0;
 const server = http.createServer((req, res) => {
@@ -69,7 +69,7 @@ describe('long conversations', () => {
       h = compactHistory([...h, ...steps(30)], () => `memory ${round}`);
       wellFormed(h);
       expect(h[0].content).toBe('goal: alice / pass');
-      expect(h.filter((m) => String(m.content).startsWith(FROM_BALROG))).toHaveLength(1);
+      expect(h.filter((m) => String(m.content).startsWith(FROM_DELICTI))).toHaveLength(1);
       expect(h[1].content).toContain(`memory ${round}`);
       expect(h.length).toBeLessThan(50);
     }
@@ -155,7 +155,7 @@ describe('built-in agent on the Claude API', () => {
     await agent.say('Go on');
     expect(sent).toHaveLength(2);
     expect(sent[0][0].content).toBe('Test the shop as alice');
-    expect(sent[0][1].content.startsWith(FROM_BALROG)).toBe(true);
+    expect(sent[0][1].content.startsWith(FROM_DELICTI)).toBe(true);
     expect(JSON.stringify(sent[0])).not.toContain('"thinking"');
     // From here on nothing already sent is changed, and new thinking is kept.
     expect(sent[1].slice(0, sent[0].length)).toEqual(sent[0]);
@@ -167,7 +167,7 @@ describe('built-in agent on the Claude API', () => {
     await agent.say('Go on');
     const left = engine.store.kvGet<any[]>('chat.claude', []);
     expect(left).toHaveLength(2);
-    expect(left[1].content.startsWith(FROM_BALROG)).toBe(true);
+    expect(left[1].content.startsWith(FROM_DELICTI)).toBe(true);
     expect(agent.chat().at(-1)!.text).toMatch(/declined/);
   });
 });

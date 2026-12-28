@@ -33,7 +33,7 @@ export function App() {
   const [nav, setNav] = useState<Nav>({ tool: 'agent' });
   const [badges, setBadges] = useState<Record<string, string>>({});
   const [toasts, setToasts] = useState<{ id: number; msg: string }[]>([]);
-  const [slim, setSlim] = useState(() => localStorage.getItem('balrog.rail') === 'slim');
+  const [slim, setSlim] = useState(() => localStorage.getItem('delicti.rail') === 'slim');
   const [theme, setTheme] = useState<Theme>(() => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'));
   const [palette, setPalette] = useState(false);
   const [task] = useLive<any>(() => act('task.get'), ['task']);
@@ -53,7 +53,7 @@ export function App() {
     setToasts((t) => [...t.slice(-3), { id, msg }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 6000);
   }), []);
-  useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('balrog.theme', theme); }, [theme]);
+  useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('delicti.theme', theme); }, [theme]);
 
   // A finding has its own page now, wherever the link to it came from.
   const go = (n: Nav) => {
@@ -62,7 +62,7 @@ export function App() {
   };
   const takenOver = !!task?.takenOver;
   const takeOver = () => act(takenOver ? 'task.handBack' : 'task.takeOver', takenOver ? { note: '' } : {}).catch(() => {});
-  const toggleRail = () => setSlim((v) => { localStorage.setItem('balrog.rail', v ? 'wide' : 'slim'); return !v; });
+  const toggleRail = () => setSlim((v) => { localStorage.setItem('delicti.rail', v ? 'wide' : 'slim'); return !v; });
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'F9') { e.preventDefault(); if (!takenOver) act('task.takeOver').catch(() => {}); }
@@ -120,7 +120,7 @@ export function App() {
       <aside className="rail">
         <div className="brand">
           <svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22"><rect width="22" height="22" rx="6" fill="var(--accent-solid)" /><circle cx="11" cy="12.6" r="4.2" fill="#fff" /></svg>
-          <span className="nav-label">Balrog</span>
+          <span className="nav-label">Delicti</span>
         </div>
         <nav className="rail-nav" aria-label="Main">
           {MAIN.map(item)}
@@ -171,7 +171,7 @@ export function App() {
         <div className="modal-back">
           <div className="modal">
             <h2>What are you testing?</h2>
-            <p>Balrog sends real requests to real systems. Only test targets you own or have written permission to test, and follow the rules of any bug bounty program, including its limits on automated testing.</p>
+            <p>Delicti sends real requests to real systems. Only test targets you own or have written permission to test, and follow the rules of any bug bounty program, including its limits on automated testing.</p>
             <label className="muted small" htmlFor="first-target">A URL or host to test, a GitHub link, or both</label>
             <input id="first-target" autoFocus value={target} placeholder="https://staging.example.com   https://github.com/owner/repo" onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (named.length || repos.length) && !busy) void begin(); }} />
             <div className="dropzone">

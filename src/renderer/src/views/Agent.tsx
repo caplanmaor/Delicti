@@ -39,7 +39,7 @@ function toSteps(chat: ChatItem[]): Step[] {
     } else if (m.role === 'agent') {
       steps.push((cur = { key: m.id, who: 'Agent', ts: m.ts, text: m.text, actions: [] }));
     } else {
-      steps.push({ key: m.id, who: m.role === 'tester' ? 'You' : 'Balrog', ts: m.ts, text: m.text, actions: [] });
+      steps.push({ key: m.id, who: m.role === 'tester' ? 'You' : 'Delicti', ts: m.ts, text: m.text, actions: [] });
       cur = null;
     }
   }
@@ -66,7 +66,7 @@ function describe(s: Step) {
   const asks = s.actions.some((a) => a.action.status === 'needs_approval');
   const title = s.text ? headline(s.text) : s.actions[0]?.action.reason ? headline(s.actions[0].action.reason) + (s.actions.length > 1 ? ` (+${s.actions.length - 1} more)` : '') : `${s.actions.length} action${s.actions.length === 1 ? '' : 's'}: ${[...new Set(s.actions.map((a) => actionLabel(a.action.name)))].slice(0, 3).join(', ')}`;
   const meta = sent.length ? `req ${Math.min(...sent)}${sent.length > 1 ? `\u2013${Math.max(...sent)}` : ''}` : time(s.ts).slice(0, 5);
-  const dot = s.who === 'You' ? 'var(--you)' : s.who === 'Balrog' ? 'var(--faint)' : bad ? 'var(--err-dot)' : asks ? 'var(--warn-dot)' : sent.length ? 'var(--ok-dot)' : 'var(--agent)';
+  const dot = s.who === 'You' ? 'var(--you)' : s.who === 'Delicti' ? 'var(--faint)' : bad ? 'var(--err-dot)' : asks ? 'var(--warn-dot)' : sent.length ? 'var(--ok-dot)' : 'var(--agent)';
   const leadId: number | undefined = s.actions.find((a) => a.action.leadId)?.action.leadId ?? (s.text.match(/\blead\s+#?(\d+)/i) ? Number(s.text.match(/\blead\s+#?(\d+)/i)![1]) : undefined);
   return { title, meta, dot, leadId };
 }
@@ -80,15 +80,15 @@ export function AgentView({ go, nav }: ViewProps) {
   useEffect(() => { if (nav.leadId) setFocus(nav.leadId); }, [nav.leadId]);
   const [filter, setFilter] = useState<Filter>('all');
   // The agent column can be dragged wider or narrower, or folded away. Both are remembered.
-  const [width, setWidth] = useState(() => stored('balrog.agentWidth', 420));
-  const [shut, setShut] = useState(() => localStorage.getItem('balrog.agentShut') === '1');
-  const fold = (v: boolean) => { setShut(v); localStorage.setItem('balrog.agentShut', v ? '1' : '0'); };
+  const [width, setWidth] = useState(() => stored('delicti.agentWidth', 420));
+  const [shut, setShut] = useState(() => localStorage.getItem('delicti.agentShut') === '1');
+  const fold = (v: boolean) => { setShut(v); localStorage.setItem('delicti.agentShut', v ? '1' : '0'); };
   const drag = (e: React.PointerEvent) => {
     e.preventDefault();
     const from = e.clientX, start = width;
     let w = start;
     const move = (m: PointerEvent) => { w = Math.max(320, Math.min(720, start + m.clientX - from)); setWidth(w); };
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); document.body.classList.remove('dragging'); localStorage.setItem('balrog.agentWidth', String(w)); };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); document.body.classList.remove('dragging'); localStorage.setItem('delicti.agentWidth', String(w)); };
     document.body.classList.add('dragging');
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   };
@@ -158,7 +158,7 @@ export function AgentView({ go, nav }: ViewProps) {
 
   const state = settings?.running ? ['working', 'Working'] : task?.takenOver ? ['waiting', 'Paused'] : waiting ? ['waiting', 'Waiting for you'] : ['idle', 'Idle'];
   const TILES: [Filter, string][] = [['confirmed', 'Confirmed'], ['active', 'Open'], ['dead', 'Dead ends'], ['untested', 'Untested']];
-  const who = (w: string) => (w === 'You' ? 'user' : w === 'Balrog' ? 's-untested' : 'agent');
+  const who = (w: string) => (w === 'You' ? 'user' : w === 'Delicti' ? 's-untested' : 'agent');
 
   return (
     <div className="research">
@@ -222,7 +222,7 @@ export function AgentView({ go, nav }: ViewProps) {
                   {isOpen && s.text
                     ? <span className="stitle open" onClick={(e) => { if ((e.target as HTMLElement).closest('a')) e.stopPropagation(); }}>{linked(firstLine(s.text).replace(/[:.]$/, ''))}</span>
                     : <span className="stitle">{d.title}</span>}
-                  {s.who !== 'Agent' && <span className="who" title={s.who === 'You' || s.who === 'Balrog' ? undefined : `${s.who}, an agent connected from outside`}>{s.who}</span>}
+                  {s.who !== 'Agent' && <span className="who" title={s.who === 'You' || s.who === 'Delicti' ? undefined : `${s.who}, an agent connected from outside`}>{s.who}</span>}
                   <span className="meta mono">{d.meta}</span>
                 </button>
                 {isOpen && (
@@ -271,7 +271,7 @@ export function AgentView({ go, nav }: ViewProps) {
             </div>
           </div>
         </div>
-        <div className="resizer" role="separator" aria-orientation="vertical" aria-label="Resize the agent panel" onPointerDown={drag} onDoubleClick={() => { setWidth(420); localStorage.setItem('balrog.agentWidth', '420'); }} />
+        <div className="resizer" role="separator" aria-orientation="vertical" aria-label="Resize the agent panel" onPointerDown={drag} onDoubleClick={() => { setWidth(420); localStorage.setItem('delicti.agentWidth', '420'); }} />
       </section>
       )}
       <ResearchMap go={go} focus={focus} onFocus={setFocus} say={say} filter={filter} setFilter={setFilter} />

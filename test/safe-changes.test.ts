@@ -9,7 +9,7 @@ import { startLab, type Lab } from '../src/bench/lab.js';
 const { BuiltInAgent } = await import('../src/main/agent.js');
 
 // Against the real practice app, because the first real run overwrote one user's note as another and tried to delete it.
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-changes-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-changes-'));
 let lab: Lab, e: Engine, port: number, n = 0;
 const call = (name: string, args: Record<string, unknown>) => callTool(e, 'script', name, { reason: 'test', ...args }) as Promise<any>;
 const send = (line: string, as?: string, json?: unknown, headers = '') => call('sender_request', {

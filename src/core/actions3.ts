@@ -190,7 +190,7 @@ export function registerAgentTools(e: Engine) {
       tokenFor: targetSchema.optional().describe('Where that token is used, when it is a different host or port from the one that issued it.'),
       scheme: z.string().max(20).default('Bearer').describe('The word before the token in the Authorization header.'),
     }),
-    description: 'Remember how a test user signs in, from requests already recorded. Balrog can then sign them in again on its own when the session expires (access.signIn, and the Access Tester does it when the owner\'s replay is refused). The password stays inside the app.',
+    description: 'Remember how a test user signs in, from requests already recorded. Delicti can then sign them in again on its own when the session expires (access.signIn, and the Access Tester does it when the owner\'s replay is refused). The password stays inside the app.',
     run: (e, p) => {
       const ids = { ...e.identities } as Record<string, Identity>;
       if (!ids[p.name]) throw new Error(`No test user "${p.name}". Adopt a session first.`);

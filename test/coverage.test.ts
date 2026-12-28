@@ -7,7 +7,7 @@ import { coverageOf, unfinishedWork, type Check } from '../src/core/coverage.js'
 import { memoryOf } from '../src/core/memory.js';
 import { startLab, type Lab } from '../src/bench/lab.js';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-coverage-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-coverage-'));
 let lab: Lab, e: Engine, port: number, n = 0;
 const call = (name: string, args: Record<string, unknown> = {}) => callTool(e, 'script', name, name === 'leads_coverage' ? args : { reason: 'test', ...args }) as Promise<any>;
 const send = async (line: string, as?: string, json?: unknown, leadId?: number) => {

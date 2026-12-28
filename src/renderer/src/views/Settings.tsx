@@ -134,7 +134,7 @@ export function SettingsView(_p: ViewProps) {
             <div>Token for <strong>{fresh.name}</strong>. Copy it now; it is not shown again.</div>
             <pre className="http">{fresh.token}</pre>
             <div className="muted small">Claude Code:</div>
-            <pre className="http">{`claude mcp add --transport http balrog http://127.0.0.1:${info?.mcpPort}/mcp --header "Authorization: Bearer ${fresh.token}"`}</pre>
+            <pre className="http">{`claude mcp add --transport http delicti http://127.0.0.1:${info?.mcpPort}/mcp --header "Authorization: Bearer ${fresh.token}"`}</pre>
             <button className="btn small" onClick={() => setFresh(null)}>Done</button>
           </div>
         )}
@@ -153,7 +153,7 @@ export function SettingsView(_p: ViewProps) {
           <span className="muted small">Test browser: {info?.browser ?? 'no Chrome, Edge or Chromium found'}</span>
         </div>
         {info?.startup.map((s: string) => <div key={s} className="warn-text">{s}</div>)}
-        <p className="muted small">Other browsers and phones can use the proxy after installing the Balrog certificate, which was generated on this machine. <a className="ref" onClick={() => app('showCaCert')}>Show the certificate file</a></p>
+        <p className="muted small">Other browsers and phones can use the proxy after installing the Delicti certificate, which was generated on this machine. <a className="ref" onClick={() => app('showCaCert')}>Show the certificate file</a></p>
         <label>Pass through without interception (one host per line), for sites that break under interception
           <textarea className="mono" rows={3} value={pass} onChange={(e) => setPass(e.target.value)} />
         </label>

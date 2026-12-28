@@ -123,7 +123,7 @@ export function leakIn(text: string, at: { host: string; port: number }, markers
 }
 
 /**
- * Callbacks: addresses Balrog listens on. Whatever contacts one is recorded, which proves that a target (or an assistant inside it)
+ * Callbacks: addresses Delicti listens on. Whatever contacts one is recorded, which proves that a target (or an assistant inside it)
  * reached out because of a request. Listens on this computer only unless the tester says otherwise.
  */
 export class Callbacks {

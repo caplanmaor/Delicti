@@ -1,4 +1,4 @@
-// Draws the Balrog app icon (the blue mark from the header on a rounded tile) and writes
+// Draws the Delicti app icon (the blue mark from the header on a rounded tile) and writes
 // resources/icon.png and resources/icon.ico. No image library needed. Run: node scripts/make-icon.mjs
 import fs from 'node:fs';
 import path from 'node:path';

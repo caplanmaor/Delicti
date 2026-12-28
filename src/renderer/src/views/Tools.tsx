@@ -38,7 +38,7 @@ export function SiteMapView({ go }: ViewProps) {
 
 const OPS = ['base64-encode', 'base64-decode', 'base64url-decode', 'url-encode', 'url-decode', 'hex-encode', 'hex-decode', 'html-encode', 'html-decode', 'jwt-decode', 'md5', 'sha1', 'sha256'];
 
-/** Addresses Balrog listens on, and what contacted them. */
+/** Addresses Delicti listens on, and what contacted them. */
 export function CallbacksView({ go }: ViewProps) {
   const [data] = useLive<any>(() => act('callbacks.list', { limit: 300 }), ['callbacks', 'settings']);
   const [note, setNote] = useState('');

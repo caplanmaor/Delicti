@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 22 || (major === 22 && minor < 13)) {
-  console.error(`Balrog needs Node 22.13 or newer. This is ${process.version}.`);
+  console.error(`Delicti needs Node 22.13 or newer. This is ${process.version}.`);
   process.exit(1);
 }
 const built = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'out', 'cli', 'main.js');

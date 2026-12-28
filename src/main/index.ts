@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { bringOldData } from '../core/oldName.js';
 import { isGithubUrl, sourceName } from '../core/source.js';
 import { BrowserLauncher, Callbacks, Engine, McpServer, Projects, Proxy, takeLock, TESTER, TokenStore, findBrowser } from '../core/index.js';
 import { BuiltInAgent } from './agent.js';
@@ -18,12 +19,21 @@ async function listenWithFallback(start: (port: number) => Promise<void>, prefer
 async function main() {
   installTlsCompat();
   // Windows groups taskbar windows, and picks their icon, by this id. Without it the app shows as Electron.
-  if (process.platform === 'win32') app.setAppUserModelId('dev.balrog.app');
+  if (process.platform === 'win32') app.setAppUserModelId('dev.delicti.app');
+  // Before Electron reads its own files in the new folder. A folder named by hand is used as it is.
+  if (!app.commandLine.hasSwitch('user-data-dir')) {
+    try { bringOldData(path.join(app.getPath('appData'), 'balrog'), app.getPath('userData')); } catch (err) {
+      await app.whenReady();
+      dialog.showErrorBox('Your earlier projects were not copied', err instanceof Error ? err.message : String(err));
+      app.exit(1);
+      return;
+    }
+  }
   await app.whenReady();
   if (process.platform === 'darwin') app.dock?.setIcon(path.join(app.getAppPath(), 'resources', 'icon.png'));
   const dataDir = app.getPath('userData');
   if (!takeLock(dataDir)) {
-    dialog.showErrorBox('Balrog is already open', `Another Balrog window, or the balrog command, is using ${dataDir}. Close it, or run the stop command, and try again.`);
+    dialog.showErrorBox('Delicti is already open', `Another Delicti window, or the delicti command, is using ${dataDir}. Close it, or run the stop command, and try again.`);
     app.exit(1);
     return;
   }
@@ -136,7 +146,7 @@ async function main() {
   });
 
   win = new BrowserWindow({
-    width: 1440, height: 900, minWidth: 900, minHeight: 600, backgroundColor: '#0E1015', title: 'Balrog', autoHideMenuBar: true,
+    width: 1440, height: 900, minWidth: 900, minHeight: 600, backgroundColor: '#0E1015', title: 'Delicti', autoHideMenuBar: true,
     icon: path.join(app.getAppPath(), 'resources', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     webPreferences: { preload: path.join(here, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });

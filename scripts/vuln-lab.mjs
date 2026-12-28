@@ -1,4 +1,4 @@
-// Two deliberately vulnerable local apps for trying Balrog on. Never expose them: they bind to 127.0.0.1 only.
+// Two deliberately vulnerable local apps for trying Delicti on. Never expose them: they bind to 127.0.0.1 only.
 //
 //   node scripts/vuln-lab.mjs
 //

@@ -18,7 +18,7 @@ const labelOf = (r: ScopeRule) => `${r.host}:${r.port ?? '*'}`;
 /** The background process: holds the open project, the limits and the pace, so that separate commands act as one tester. */
 export async function startDaemon(dataDir: string, onStop: () => void, idleMs = IDLE_MS) {
   const release = takeLock(dataDir);
-  if (!release) throw new Error(`Balrog is already open on ${dataDir}. Close its window, or run the stop command, and try again.`);
+  if (!release) throw new Error(`Delicti is already open on ${dataDir}. Close its window, or run the stop command, and try again.`);
   const projects = new Projects(dataDir);
   const engine = new Engine(projects.pathOf(projects.current.id));
   const callbacks = new Callbacks(engine);
@@ -89,7 +89,7 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
   const token = tokens.create(CLIENT);
   const mcp = new McpServer(engine, tokens, async (client, op, params) => {
     lastUse = Date.now();
-    if (client !== CLIENT) throw new Error('Only the balrog command may do this.');
+    if (client !== CLIENT) throw new Error('Only the delicti command may do this.');
     const fn = Object.hasOwn(ops, op) ? ops[op] : null;
     if (!fn) throw new Error(`Unknown operation: ${op}`);
     if (!active && !['info', 'open', 'stop'].includes(op)) throw new Error('No test is open. Run start first.');
@@ -116,7 +116,7 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
 
   await mcp.start(0);
   await callbacks.start(0);
-  // Balrog must not end up testing itself.
+  // Delicti must not end up testing itself.
   engine.ownPorts.add(mcp.port!).add(callbacks.port!);
   const file = infoFile(dataDir);
   fs.writeFileSync(`${file}.tmp`, JSON.stringify({ pid: process.pid, port: mcp.port, token, started: Date.now(), root: process.cwd() }), { mode: 0o600 });

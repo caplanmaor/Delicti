@@ -11,7 +11,7 @@ import { run } from '../src/cli/run.js';
 import { Approvals, checkCiCode, ciCode, parseTarget } from '../src/cli/targets.js';
 import { startLab, type Lab } from '../src/bench/lab.js';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-cli-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-cli-'));
 let n = 0;
 const fresh = () => path.join(tmp, `home${++n}`);
 let lab: Lab, target: string;
@@ -20,7 +20,7 @@ beforeAll(async () => {
   const b = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--config', 'cli.vite.config.ts', '--logLevel', 'warn', '--outDir', path.join(tmp, 'repo/out/cli')], { encoding: 'utf8' });
   expect(b.status, b.stderr).toBe(0);
   fs.mkdirSync(path.join(tmp, 'repo/bin'), { recursive: true });
-  fs.copyFileSync('bin/balrog.mjs', path.join(tmp, 'repo/bin/balrog.mjs'));
+  fs.copyFileSync('bin/delicti.mjs', path.join(tmp, 'repo/bin/delicti.mjs'));
   fs.writeFileSync(path.join(tmp, 'repo/package.json'), '{"type":"module"}');
   fs.symlinkSync(path.resolve('node_modules'), path.join(tmp, 'repo/node_modules'), 'junction');
   lab = await startLab(process.cwd());
@@ -32,7 +32,7 @@ afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 /** Runs the command. `typed` stands in for a person at a terminal. */
 const cli = (home: string, args: string[], input?: string, typed = false) => new Promise<{ code: number; out: string }>((resolve) => {
   const tty = 'data:text/javascript,process.stdin.isTTY=true;process.stdout.isTTY=true;';
-  const p = execFile(process.execPath, [...(typed ? ['--import', tty] : []), path.join(tmp, 'repo/bin/balrog.mjs'), ...args], { env: { ...process.env, BALROG_HOME: home, CI: '' }, timeout: 30_000 },
+  const p = execFile(process.execPath, [...(typed ? ['--import', tty] : []), path.join(tmp, 'repo/bin/delicti.mjs'), ...args], { env: { ...process.env, DELICTI_HOME: home, CI: '' }, timeout: 30_000 },
     (err, stdout, stderr) => resolve({ code: err ? Number((err as any).code ?? 99) : 0, out: stdout + stderr }));
   p.stdin!.end(input ?? '');
 });
@@ -90,17 +90,17 @@ describe('the background process', () => {
     const home = fresh();
     const d = await startDaemon(home, () => {});
     try {
-      expect((await post(home, '/control', { op: 'info' }, 'blr_wrong')).status).toBe(401);
+      expect((await post(home, '/control', { op: 'info' }, 'dlc_wrong')).status).toBe(401);
       expect((await post(home, '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' })).error.message).toMatch(/No test is open/);
       expect(await post(home, '/control', { op: 'open', params: { target: 'https://example.com' } })).toMatchObject({ needsPerson: true });
       expect(await post(home, '/control', { op: 'addScope', params: { target: 'localhost:1' } })).toMatchObject({ error: expect.stringMatching(/No test is open/) });
       expect((await post(home, '/control', { op: 'constructor' })).error).toMatch(/Unknown operation/);
       expect((await post(home, '/control', { op: 'open', params: { target } })).result.scope).toEqual([target.slice(7)]);
       expect(await post(home, '/control', { op: 'addScope', params: { target: 'https://example.com' } })).toMatchObject({ needsPerson: true });
-      // Even with its own port in scope, Balrog does not send requests to itself.
+      // Even with its own port in scope, Delicti does not send requests to itself.
       await post(home, '/control', { op: 'addScope', params: { target: `localhost:${d.port}` } });
       const self = await post(home, '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'sender_request', arguments: { reason: 'x', target: { scheme: 'http', host: 'localhost', port: d.port }, raw: 'GET / HTTP/1.1\r\nHost: x\r\n\r\n' } } });
-      expect(self.result.content[0].text).toMatch(/Balrog's own port/);
+      expect(self.result.content[0].text).toMatch(/Delicti's own port/);
       // Agents still cannot use the tester's own actions.
       const scope = await post(home, '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'scope_set', arguments: { reason: 'x', include: [{ host: '*' }] } } });
       expect(JSON.parse(scope.result.content[0].text).status).toBe('blocked');
@@ -119,7 +119,7 @@ describe('the background process', () => {
       expect((await post(home, '/control', { op: 'info' })).result.active).toBe(false);
     } finally { await d.stop(); }
   });
-  it('one data folder is used by one Balrog, and closes itself when nobody uses it', async () => {
+  it('one data folder is used by one Delicti, and closes itself when nobody uses it', async () => {
     const home = fresh();
     let ended = 0;
     const d = await startDaemon(home, () => { ended++; }, 200);
@@ -226,8 +226,8 @@ describe('run, for CI', () => {
     expect(await run(fresh(), opts(), () => {})).toBe(0);
   });
   it('needs the key, and an approval for anything not on this computer', async () => {
-    vi.stubEnv('OPENROUTER_API_KEY', ''); vi.stubEnv('CI', 'true'); vi.stubEnv('BALROG_APPROVAL', '');
+    vi.stubEnv('OPENROUTER_API_KEY', ''); vi.stubEnv('CI', 'true'); vi.stubEnv('DELICTI_APPROVAL', '');
     await expect(run(fresh(), opts(), () => {})).rejects.toThrow(/OPENROUTER_API_KEY/);
-    await expect(run(fresh(), opts({ target: 'https://example.com' }), () => {})).rejects.toThrow(/BALROG_APPROVAL/);
+    await expect(run(fresh(), opts({ target: 'https://example.com' }), () => {})).rejects.toThrow(/DELICTI_APPROVAL/);
   });
 });

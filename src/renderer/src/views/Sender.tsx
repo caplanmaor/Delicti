@@ -3,7 +3,7 @@ import { act, isAgent, useLive } from '../api';
 import type { ViewProps } from '../App';
 import { Author, HttpText, Pane } from './shared';
 
-const BLANK = 'GET / HTTP/1.1\nHost: example.com\nUser-Agent: balrog\nAccept: */*\nConnection: close\n\n';
+const BLANK = 'GET / HTTP/1.1\nHost: example.com\nUser-Agent: delicti\nAccept: */*\nConnection: close\n\n';
 
 /** A tab nobody named is called after its request line, so ten of them can be told apart. */
 const tabName = (t: any): string => {

@@ -24,7 +24,7 @@ interface Outcome extends Score { app: string; run: number; requests: number; sp
 
 async function runOne(lab: LabApp, run: number, o: { root: string; out: string; dataDir: string; provider?: Provider; model?: string; depth: string; maxSpend: number; minutes: number }): Promise<Outcome> {
   const servers = await startLab(o.root);
-  const engine = new Engine(path.join(o.out, `${lab.id}-${run}.balrog`));
+  const engine = new Engine(path.join(o.out, `${lab.id}-${run}.delicti`));
   const callbacks = new Callbacks(engine);
   const started = Date.now();
   let timedOut = false;
@@ -89,20 +89,20 @@ async function main(): Promise<number> {
     process.env.OPENROUTER_API_KEY = 'dry-run'; v.provider = 'openrouter'; v.model = 'dry-run';
     globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'Nothing done.' }, finish_reason: 'stop' }] }));
   }
-  const probe = new Engine(path.join(dataDir, 'probe.balrog'));
+  const probe = new Engine(path.join(dataDir, 'probe.delicti'));
   const setup = new BuiltInAgent(probe, dataDir, safeStorage);
   if (v.provider) setup.setProvider(v.provider as Provider);
   if (v.model) setup.setModel(v.model);
   const { provider, model, hasKey } = setup.settings();
   probe.close();
-  if (!hasKey) throw new Error(`No ${provider} key. Save one in Balrog under Settings, or set ${provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENROUTER_API_KEY'}.`);
+  if (!hasKey) throw new Error(`No ${provider} key. Save one in Delicti under Settings, or set ${provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENROUTER_API_KEY'}.`);
   if (provider === 'anthropic' && !ANTHROPIC_PRICES[model]) throw new Error(`The price of ${model} is not known, so the spend limit would not work. Pick one of: ${Object.keys(ANTHROPIC_PRICES).join(', ')}.`);
 
   const git = (...a: string[]) => { try { return execFileSync('git', a, { cwd: root, encoding: 'utf8', windowsHide: true }).trim(); } catch { return ''; } };
   const version = `${git('rev-parse', '--short', 'HEAD') || 'unknown'}${git('status', '--porcelain') ? ' with uncommitted changes' : ''}`;
   const out = path.join(root, 'bench-results', new Date().toISOString().replace(/[:.]/g, '-'));
   fs.mkdirSync(out, { recursive: true });
-  const head = `${provider} ${model}, depth ${v.depth}, list version ${TRUTH_VERSION}, Balrog ${version}`;
+  const head = `${provider} ${model}, depth ${v.depth}, list version ${TRUTH_VERSION}, Delicti ${version}`;
   console.log(`${head}\nUp to $${(maxSpend * runs * labs.length).toFixed(2)} in all. Running...`);
   const jobs = labs.flatMap((lab) => Array.from({ length: runs }, (_, i) => runOne(lab, i + 1, { root, out, dataDir, depth: v.depth, maxSpend, minutes }).then((r) => { console.log(`${lab.id} run ${i + 1} done: ${r.points}/${r.max}`); return r; })));
   const settled = await Promise.allSettled(jobs);
@@ -115,8 +115,8 @@ async function main(): Promise<number> {
   return failed.length ? 1 : 0;
 }
 
-const real = path.join(app.getPath('appData'), 'balrog');
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-bench-'));
+const real = path.join(app.getPath('appData'), 'delicti');
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-bench-'));
 for (const f of ['Local State', 'openrouter.key', 'anthropic.key', 'agent.json']) if (fs.existsSync(path.join(real, f))) fs.copyFileSync(path.join(real, f), path.join(temp, f));
 app.setPath('userData', temp);
 main().catch((err) => { console.error(err instanceof Error ? err.message : err); return 1; }).then((code) => {

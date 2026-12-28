@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { Engine, Projects, TESTER } from '../src/core/index.js';
+import { Engine, Projects, takeLock, TESTER } from '../src/core/index.js';
+import { bringOldData } from '../src/core/oldName.js';
 
-const fresh = () => fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-proj-'));
+const fresh = () => fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-proj-'));
 
 describe('projects', () => {
   it('starts with one project and picks up the single project of earlier versions', () => {
@@ -14,7 +15,7 @@ describe('projects', () => {
 
     const dir = fresh();
     fs.mkdirSync(path.join(dir, 'projects'));
-    fs.writeFileSync(path.join(dir, 'projects', 'default.balrog'), '');
+    fs.writeFileSync(path.join(dir, 'projects', 'default.delicti'), '');
     const b = new Projects(dir);
     expect(b.list().map((p) => p.id)).toEqual(['default']);
     expect(b.current.id).toBe('default');
@@ -68,5 +69,33 @@ describe('projects', () => {
     expect(engine.scope.include[0].host).toBe('a.test');
     expect(engine.store.listLeads().map((l) => l.title)).toEqual(['Lead in A']);
     engine.store.close();
+  });
+});
+
+describe('data from before the project was renamed', () => {
+  it('is copied once, opens under the new name, and the old folder stays as it was', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-old-'));
+    const [was, now] = [path.join(root, 'balrog'), path.join(root, 'delicti')];
+    expect(bringOldData(was, now)).toBe(false);
+    fs.mkdirSync(path.join(was, 'projects'), { recursive: true });
+    const e = new Engine(path.join(was, 'projects', 'abc123.balrog'));
+    e.store.kvSet('scope', { include: [{ host: 'localhost', port: 1 }], exclude: [] });
+    fs.writeFileSync(path.join(was, 'projects', 'projects.json'), JSON.stringify({ current: 'abc123', projects: [{ id: 'abc123', name: 'Mine', target: 'localhost:1', createdAt: 1, lastOpened: 1 }] }));
+    for (const f of ['balrog-ca.key', 'balrog-ca.pem', 'anthropic.key', 'Local State']) fs.writeFileSync(path.join(was, f), f);
+    // The write-ahead file is still there, as after a crash.
+    expect(fs.existsSync(path.join(was, 'projects', 'abc123.balrog-wal'))).toBe(true);
+    const hold = takeLock(was)!;
+    expect(() => bringOldData(was, now)).toThrow(/still open/);
+    hold();
+    expect(bringOldData(was, now)).toBe(true);
+    e.close();
+    const p = new Projects(now);
+    expect(p.current.name).toBe('Mine');
+    const opened = new Engine(p.pathOf('abc123'));
+    expect(opened.scope.include).toEqual([{ host: 'localhost', port: 1 }]);
+    opened.close();
+    expect(fs.readFileSync(path.join(now, 'delicti-ca.key'), 'utf8')).toBe('balrog-ca.key');
+    expect(fs.existsSync(path.join(was, 'projects', 'abc123.balrog'))).toBe(true);
+    expect(bringOldData(was, now)).toBe(false);
   });
 });

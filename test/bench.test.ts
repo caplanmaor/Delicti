@@ -3,13 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { callTool, Engine, TESTER } from '../src/core/index.js';
-import { compactClaude, FROM_BALROG } from '../src/core/memory.js';
+import { compactClaude, FROM_DELICTI } from '../src/core/memory.js';
 import { startLab, type Lab } from '../src/bench/lab.js';
 import { APPS, score } from '../src/bench/score.js';
 
 // The scorer is checked against the real practice apps, with a script in place of a model: one that does everything
 // right, one that does nothing, and one that reports what is not a problem.
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-bench-test-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-bench-test-'));
 let lab: Lab | undefined, engine: Engine | undefined, n = 0;
 afterEach(() => { engine?.close(); lab?.stop(); engine = lab = undefined; });
 
@@ -117,7 +117,7 @@ describe('long conversations with the Claude API', () => {
   it('keeps what the tester said, a summary and the latest steps, with no thinking from before', () => {
     const h = compactClaude([goal, ...Array.from({ length: 120 }, (_, i) => step(i)).flat()], () => 'MEMORY');
     expect(h.slice(0, 2).map((m) => m.content)).toEqual(['Test it as alice', 'skip billing']);
-    expect(h[2].content).toMatch(new RegExp(`^${FROM_BALROG.replace(/[[\]]/g, '\\$&')}[^]*MEMORY`));
+    expect(h[2].content).toMatch(new RegExp(`^${FROM_DELICTI.replace(/[[\]]/g, '\\$&')}[^]*MEMORY`));
     expect(h[3].role).toBe('assistant');
     expect(JSON.stringify(h)).not.toContain('"thinking"');
     expect(JSON.stringify(h).length).toBeLessThan(200_000);

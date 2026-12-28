@@ -90,7 +90,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
     if (last) out.push(`Retested ${new Date(last.ts).toISOString().slice(0, 16).replace('T', ' ')} UTC: ${last.result}. ${last.why}`, '');
   }
   if (!ids) out.push(...coveredOf(e));
-  out.push('---', 'Sessions and other secrets are left out of the commands above. Made with Balrog.', '');
+  out.push('---', 'Sessions and other secrets are left out of the commands above. Made with Delicti.', '');
   return out.join('\n');
 }
 

@@ -52,23 +52,23 @@ export class Approvals {
   }
 }
 
-/** How this copy of Balrog is started, for messages people can paste. */
-export const launcher = () => `node "${process.argv[1]?.endsWith('balrog.mjs') ? process.argv[1] : 'bin/balrog.mjs'}"`;
+/** How this copy of Delicti is started, for messages people can paste. */
+export const launcher = () => { const f = process.argv[1] ?? ''; return /[\\/]node_modules[\\/]/.test(f) ? 'npx delicti' : `node "${/delicti(\.mjs)?$/.test(f) ? f : 'bin/delicti.mjs'}"`; };
 
 // ---------------------------------------------------------------- approval for CI
 // The checksum catches typing mistakes and made-up values. It is not a signature: whoever can edit the CI settings can allow a target.
-const sum = (s: string) => createHash('sha256').update(`balrog ci approval 1 ${s}`).digest('hex').slice(0, 16);
+const sum = (s: string) => createHash('sha256').update(`delicti ci approval 1 ${s}`).digest('hex').slice(0, 16);
 export function ciCode(url: string, days: number, now = Date.now()): string {
   const body = Buffer.from(JSON.stringify({ url, until: now + days * 86_400_000 })).toString('base64url');
-  return `balrog-ok.${body}.${sum(body)}`;
+  return `delicti-ok.${body}.${sum(body)}`;
 }
 export function checkCiCode(code: string | undefined, t: CliTarget, now = Date.now()) {
   if (t.local) return;
-  const how = `A person can make one with: ${launcher()} approve ${t.url} --ci --days 30\nand save it as the secret BALROG_APPROVAL.`;
-  if (!code) throw new NeedsPerson(`${t.url} is not on this computer, and BALROG_APPROVAL is not set. ${how}`);
+  const how = `A person can make one with: ${launcher()} approve ${t.url} --ci --days 30\nand save it as the secret DELICTI_APPROVAL.`;
+  if (!code) throw new NeedsPerson(`${t.url} is not on this computer, and DELICTI_APPROVAL is not set. ${how}`);
   const [head, body, check] = code.trim().split('.');
-  if (head !== 'balrog-ok' || !body || check !== sum(body)) throw new NeedsPerson(`BALROG_APPROVAL is not a valid approval. ${how}`);
+  if (head !== 'delicti-ok' || !body || check !== sum(body)) throw new NeedsPerson(`DELICTI_APPROVAL is not a valid approval. ${how}`);
   const a = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as Approval;
-  if (a.url !== t.url) throw new NeedsPerson(`BALROG_APPROVAL is for ${a.url}, not ${t.url}. ${how}`);
-  if (a.until < now) throw new NeedsPerson(`BALROG_APPROVAL ran out on ${new Date(a.until).toISOString().slice(0, 10)}. ${how}`);
+  if (a.url !== t.url) throw new NeedsPerson(`DELICTI_APPROVAL is for ${a.url}, not ${t.url}. ${how}`);
+  if (a.until < now) throw new NeedsPerson(`DELICTI_APPROVAL ran out on ${new Date(a.until).toISOString().slice(0, 10)}. ${how}`);
 }

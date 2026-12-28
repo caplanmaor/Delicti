@@ -1,4 +1,4 @@
-// A deliberately vulnerable shop for trying Balrog on your own machine.
+// A deliberately vulnerable shop for trying Delicti on your own machine.
 // Run: node scripts/demo-target.mjs   then sign in at http://127.0.0.1:4010/login?user=alice (and bob in the other profile).
 // /api/orders/:id has no ownership check (an IDOR). /api/invoices/:id checks the owner correctly.
 import http from 'node:http';

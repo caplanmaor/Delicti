@@ -1,4 +1,4 @@
-// The balrog command. An agent or a person uses it to test an app from a terminal, without the desktop app.
+// The delicti command. An agent or a person uses it to test an app from a terminal, without the desktop app.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -13,7 +13,7 @@ import { startDaemon } from './daemon.js';
 import { run } from './run.js';
 import { Approvals, ciCode, launcher, NeedsPerson, parseTarget, UsageError } from './targets.js';
 
-const HELP = `Balrog: test a web app for security problems from the terminal.
+const HELP = `Delicti: test a web app for security problems from the terminal.
 
 Start and stop
   start <address>        begin a test, or go on with an earlier one. This computer needs a port: http://localhost:3000
@@ -37,7 +37,7 @@ Test
   report [--out <file>]  a Markdown report
 
 Everything else
-  guide                  how to test with Balrog. Agents: read this first
+  guide                  how to test with Delicti. Agents: read this first
   tools [name]           every tool, or one tool with its parameters
   call <tool> [name=value ...]      use any tool. Or one JSON object, - for standard input, or @file
   run <address>          an unattended test by the built-in agent with your own API key, for CI. See: run --help
@@ -50,19 +50,19 @@ For a person, in a terminal of their own
   approve change-others  let agents change records they did not create
 
 Exit codes: 0 done, 1 failed, 2 wrong use, 3 a person has to act, 4 findings (run only).
-Data is kept in ~/.balrog, or in the folder named by BALROG_HOME.`;
+Data is kept in ~/.delicti, or in the folder named by DELICTI_HOME.`;
 
 const RUN_HELP = `run <address>: an unattended test by the built-in agent.
-  --accounts <text>      such as "alice / pass and bob / pass", - for standard input, or @file. Or BALROG_ACCOUNTS
+  --accounts <text>      such as "alice / pass and bob / pass", - for standard input, or @file. Or DELICTI_ACCOUNTS
   --provider anthropic|openrouter, --model <id>
   --max-spend <usd> (2)  --max-requests <n> (500)  --minutes <n> (30)  --depth quick|thorough (thorough)
   --source <folder>      --out <report file>       --fail-on critical|high|medium|low|info (low)
 The key comes from ANTHROPIC_API_KEY or OPENROUTER_API_KEY and the model provider charges it.
 Exit codes: 0 no finding at that level, 4 findings, 1 the test did not finish.
-In CI, a target that is not on the same machine needs BALROG_APPROVAL. Make it with: approve <address> --ci --days 30`;
+In CI, a target that is not on the same machine needs DELICTI_APPROVAL. Make it with: approve <address> --ci --days 30`;
 
 const say = (s: string) => process.stdout.write(`${s}\n`);
-const home = () => path.resolve(process.env.BALROG_HOME || path.join(os.homedir(), '.balrog'));
+const home = () => path.resolve(process.env.DELICTI_HOME || path.join(os.homedir(), '.delicti'));
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 function parse<T extends NonNullable<ParseArgsConfig['options']>>(args: string[], options: T) {
@@ -190,7 +190,7 @@ async function argsOf(rest: string[]): Promise<Record<string, unknown>> {
   return out;
 }
 
-const GUIDE = () => `You are using Balrog from a terminal. Commands start with: ${launcher()}
+const GUIDE = () => `You are using Delicti from a terminal. Commands start with: ${launcher()}
 The text below names tools, such as leads_add. Use any of them with: call leads_add title="Orders" endpoint=/api/orders/{id} reason="..."
 The commands start, send, user, access-test, coverage, findings and report cover the usual work. Run "tools" for the list and "tools <name>" for parameters.
 A normal test: start, look around with send, sign in each test account with send and make users with user, add leads, test them, run coverage, close what it lists, then report.
@@ -222,14 +222,15 @@ async function approve(args: string[]) {
     const days = v.days === undefined ? 1 : int(v.days, '--days');
     if (days > 90) throw new UsageError('An approval lasts 90 days at most.');
     if (t.local) { say(`${t.url} is on this computer, so it needs no approval.`); return; }
-    await confirm(`Balrog will send real attack requests to ${t.url} (port ${t.rule.port}) for ${plural(days, 'day')}.\nOnly allow a system you own or have written permission to test.`, t.rule.host);
-    if (v.ci) say(`\nSave this as the secret BALROG_APPROVAL in your CI settings:\n\n${ciCode(t.url, days)}\n`);
+    await confirm(`Delicti will send real attack requests to ${t.url} (port ${t.rule.port}) for ${plural(days, 'day')}.\nOnly allow a system you own or have written permission to test.`, t.rule.host);
+    if (v.ci) say(`\nSave this as the secret DELICTI_APPROVAL in your CI settings:\n\n${ciCode(t.url, days)}\n`);
     else { new Approvals(home()).add(t.url, days); say(`${t.url} may be tested for ${plural(days, 'day')}.`); }
   }
 }
 
 async function openApp() {
   const root = path.resolve(import.meta.dirname, '..', '..');
+  if (/[\\/]node_modules[\\/]/.test(root)) throw new Error('The npm package is the command line version only. For the desktop app, see https://github.com/caplanmaor/Delicti. To open these projects in it, run its "app" command.');
   if (!fs.existsSync(path.join(root, 'out', 'main', 'index.js'))) throw new Error(`The desktop app is not built. In ${root} run: npm run build`);
   if (await c.stop()) say('The open test was closed, so the app can use its project.');
   const electron = createRequire(path.join(root, 'package.json'))('electron') as unknown as string;
@@ -249,7 +250,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     try { await c.control('open', { target, fresh: v.new, name: v.name, source: v.source && path.resolve(v.source) }); } catch (err) { if (!was) await c.stop(); throw err; }
     if (v.depth) await c.control('depth', { depth: v.depth });
     await status();
-    if (!was) say(`\nNew to Balrog? Read: ${launcher()} guide`);
+    if (!was) say(`\nNew to Delicti? Read: ${launcher()} guide`);
   },
   status,
   async stop() { say((await c.stop()) ? 'Stopped. Run start to go on later.' : 'No test was open.'); },
@@ -296,7 +297,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
   async run(args) {
     const { values: v, positionals: [target] } = parse(args, { help: { type: 'boolean' }, accounts: { type: 'string' }, provider: { type: 'string' }, model: { type: 'string' }, 'max-spend': { type: 'string', default: '2' }, 'max-requests': { type: 'string', default: '500' }, minutes: { type: 'string', default: '30' }, depth: { type: 'string', default: 'thorough' }, source: { type: 'string' }, out: { type: 'string' }, 'fail-on': { type: 'string', default: 'low' } });
     if (v.help || !target) { say(RUN_HELP); return v.help ? 0 : 2; }
-    const accounts = v.accounts !== undefined ? await value(v.accounts) : process.env.BALROG_ACCOUNTS;
+    const accounts = v.accounts !== undefined ? await value(v.accounts) : process.env.DELICTI_ACCOUNTS;
     return run(home(), { target, provider: v.provider, model: v.model, accounts: accounts?.trim(), source: v.source, depth: v.depth, out: v.out, maxSpend: Number(v['max-spend']), maxRequests: Number(v['max-requests']), minutes: Number(v.minutes), failOn: v['fail-on'] }, say);
   },
   app: openApp,
@@ -306,6 +307,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
 
 async function main(): Promise<number> {
   const [name, ...args] = process.argv.slice(2);
+  if (['version', '--version', '-v'].includes(name)) { say(createRequire(import.meta.url)('../../package.json').version); return 0; }
   if (!name || ['help', '--help', '-h'].includes(name)) { say(HELP); return 0; }
   if (!Object.hasOwn(commands, name)) throw new UsageError(`There is no command "${name}". Run help for the list.`);
   if (name !== 'run' && args.includes('--help')) { say(HELP); return 0; }

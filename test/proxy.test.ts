@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Engine, Proxy, TESTER } from '../src/core/index.js';
 import { Redactor } from '../src/core/redact.js';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-proxy-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-proxy-'));
 let engine: Engine;
 let proxy: Proxy;
 let proxyPort = 0;
@@ -38,7 +38,7 @@ const handler: http.RequestListener = (req, res) => {
   });
 };
 
-/** A GET through the proxy the way a browser does it: CONNECT, then TLS that must verify against the Balrog CA. */
+/** A GET through the proxy the way a browser does it: CONNECT, then TLS that must verify against the Delicti CA. */
 function httpsViaProxy(pathname: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const connect = http.request({ host: '127.0.0.1', port: proxyPort, method: 'CONNECT', path: `localhost:${securePort}` });

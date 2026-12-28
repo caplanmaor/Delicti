@@ -12,17 +12,17 @@ export class Client {
   private read(): DaemonInfo | null { try { return JSON.parse(fs.readFileSync(infoFile(this.dataDir), 'utf8')); } catch { return null; } }
   private async post(where: string, body: unknown): Promise<any> {
     const d = this.read();
-    if (!d) throw new Error('Balrog is not running. Start a test first, such as: start http://localhost:3000');
+    if (!d) throw new Error('Delicti is not running. Start a test first, such as: start http://localhost:3000');
     let res: Response;
     try {
       res = await fetch(`http://127.0.0.1:${d.port}${where}`, { method: 'POST', headers: { authorization: `Bearer ${d.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     } catch (err) {
       const code = (err as { cause?: { code?: string } }).cause?.code;
-      if (code === 'ECONNREFUSED') throw new Error('Balrog is not running any more. Run start to go on where it stopped.');
-      throw new Error(`The connection to Balrog was lost (${code ?? (err as Error).message}). The work may still be going on: check with status.`);
+      if (code === 'ECONNREFUSED') throw new Error('Delicti is not running any more. Run start to go on where it stopped.');
+      throw new Error(`The connection to Delicti was lost (${code ?? (err as Error).message}). The work may still be going on: check with status.`);
     }
-    if (res.status === 401) throw new Error('Balrog is not running any more. Run start to go on where it stopped.');
-    if (!res.ok) throw new Error(`Balrog answered ${res.status}.`);
+    if (res.status === 401) throw new Error('Delicti is not running any more. Run start to go on where it stopped.');
+    if (!res.ok) throw new Error(`Delicti answered ${res.status}.`);
     return res.json();
   }
   async control(op: string, params: unknown = {}): Promise<any> {
@@ -49,7 +49,7 @@ export class Client {
     const logFile = path.join(this.dataDir, 'daemon.log');
     const log = fs.openSync(logFile, 'w', 0o600);
     let ended = 0;
-    const child = spawn(process.execPath, [process.argv[1], '__daemon'], { detached: true, stdio: ['ignore', log, log], windowsHide: true, cwd: this.dataDir, env: { ...process.env, BALROG_HOME: this.dataDir } });
+    const child = spawn(process.execPath, [process.argv[1], '__daemon'], { detached: true, stdio: ['ignore', log, log], windowsHide: true, cwd: this.dataDir, env: { ...process.env, DELICTI_HOME: this.dataDir } });
     child.once('exit', () => { ended = Date.now(); });
     child.once('error', () => { ended = Date.now(); });
     child.unref();
@@ -60,7 +60,7 @@ export class Client {
       // It gives up at once when another start command got there first. That one is then about to answer.
       if (ended && Date.now() - ended > 3000) break;
     }
-    throw new Error(fs.readFileSync(logFile, 'utf8').trim().split('\n')[0] || 'Balrog did not start.');
+    throw new Error(fs.readFileSync(logFile, 'utf8').trim().split('\n')[0] || 'Delicti did not start.');
   }
   async stop(): Promise<boolean> {
     if (!(await this.running())) return false;

@@ -6,7 +6,7 @@ import { Engine, TESTER, type Actor } from '../src/core/index.js';
 import { isGithubUrl, sourceName } from '../src/core/source.js';
 
 const AGENT: Actor = { kind: 'agent', name: 'test-agent' };
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-src-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-src-'));
 const repo = path.join(tmp, 'shop');
 let engine: Engine;
 

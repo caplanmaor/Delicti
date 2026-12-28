@@ -9,7 +9,7 @@ import { makeJwt, transform } from '../src/core/decoder.js';
 import { graphOf, viewLeads } from '../src/core/leads.js';
 
 const AGENT: Actor = { kind: 'agent', name: 'bot' };
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-r3-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-r3-'));
 let engine: Engine;
 let port = 0;
 const server = http.createServer((req, res) => {

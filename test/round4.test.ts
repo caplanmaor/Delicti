@@ -10,7 +10,7 @@ import { Store } from '../src/core/store.js';
 // These tests start servers and wait out rate limits; a busy machine needs more than the default five seconds.
 vi.setConfig({ testTimeout: 20_000 });
 const AGENT: Actor = { kind: 'agent', name: 'bot' };
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-r4-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-r4-'));
 let engine: Engine;
 let port = 0;
 let limited = 0;
@@ -358,7 +358,7 @@ describe('AI features and callbacks', () => {
     expect(g.endpoints.find((x) => x.path === '/rpc')?.ai).toBe(true);
   });
   it('proves a callback carried in a header, and says when the target hands back what it fetched', async () => {
-    const made = (await engine.dispatch(AGENT, 'callbacks.new', { note: 'header', serve: '<p>balrog-word-7719</p>' }, { reason: 'ssrf' })).result as any;
+    const made = (await engine.dispatch(AGENT, 'callbacks.new', { note: 'header', serve: '<p>delicti-word-7719</p>' }, { reason: 'ssrf' })).result as any;
     const sent = (await one('GET /preview', {}, '', `X-Source: ${made.url.replace(/[0-9a-f]{12}$/, (t: string) => t.toUpperCase())}/page\n`)).result as any;
     const proof = await engine.dispatch(AGENT, 'findings.proveCallback', { requestId: sent.id, token: made.token }, { reason: 'prove' });
     expect(proof.message).toBeUndefined();

@@ -6,7 +6,7 @@ interface Bridge {
   on(cb: (event: any) => void): () => void;
   pathOf(file: File): string;
 }
-declare global { interface Window { balrog: Bridge } }
+declare global { interface Window { delicti: Bridge } }
 
 export type Nav = { tool: string; requestId?: number; tabId?: number; findingId?: number; leadId?: number; endpoint?: string };
 
@@ -16,7 +16,7 @@ export const onToast = (l: (msg: string) => void) => { toastListeners.add(l); re
 
 /** Calls an action as the tester. Blocked and failed actions surface as a message, never silently. */
 export async function act<T = any>(name: string, params?: unknown): Promise<T> {
-  const r = await window.balrog.action(name, params);
+  const r = await window.delicti.action(name, params);
   if (r.status !== 'ok') {
     const msg = r.message ?? r.status;
     toast(msg);
@@ -24,12 +24,12 @@ export async function act<T = any>(name: string, params?: unknown): Promise<T> {
   }
   return r.result as T;
 }
-export const app = (method: string, ...args: unknown[]) => window.balrog.app(method, ...args);
+export const app = (method: string, ...args: unknown[]) => window.delicti.app(method, ...args);
 
 const listeners = new Set<(event: any) => void>();
 let subscribed = false;
 export function onEvent(l: (event: any) => void) {
-  if (!subscribed) { subscribed = true; window.balrog.on((e) => listeners.forEach((x) => x(e))); }
+  if (!subscribed) { subscribed = true; window.delicti.on((e) => listeners.forEach((x) => x(e))); }
   listeners.add(l);
   return () => { listeners.delete(l); };
 }
@@ -79,7 +79,7 @@ export function reposIn(text: string): string[] {
 }
 /** Adds source code for the agent to read: a GitHub link is cloned, a dropped file or folder is added where it is. Says what happened. */
 export async function addSource(from: string | File): Promise<boolean> {
-  const r = typeof from === 'string' ? await app('source.clone', from) : await app('source.addPath', window.balrog.pathOf(from));
+  const r = typeof from === 'string' ? await app('source.clone', from) : await app('source.addPath', window.delicti.pathOf(from));
   if (r?.status !== 'ok') { toast(r?.message ?? 'Could not add that source.'); return false; }
   toast(`The agent can now read ${r.result.name}. It cannot change or run it.`);
   return true;

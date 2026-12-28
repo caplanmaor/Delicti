@@ -4,6 +4,7 @@ node_modules/
 # Build output
 out/
 dist/
+*.tgz
 release/
 *.tsbuildinfo
 .vite/
@@ -23,16 +24,19 @@ anthropic.key
 mcp-tokens.json
 daemon.json
 
-# Balrog data that must never be committed: project files hold recorded traffic,
+# Delicti data that must never be committed: project files hold recorded traffic,
 # and the proxy's private key is unique to each machine
+*.delicti
 *.balrog
 *.balrog-wal
 *.balrog-shm
+*.delicti-wal
+*.delicti-shm
 *.db
 *.db-wal
 *.db-shm
-balrog-ca.key
-balrog-ca.pem
+delicti-ca.key
+delicti-ca.pem
 profiles/
 
 # Editors and operating systems

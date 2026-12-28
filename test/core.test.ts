@@ -11,7 +11,7 @@ import { peel } from '../src/core/decoder.js';
 import { judge } from '../src/core/accessTester.js';
 
 const AGENT: Actor = { kind: 'agent', name: 'test-agent' };
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-test-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-test-'));
 
 /** A small target with a real IDOR on /api/orders/:id and a correct check on /api/invoices/:id. */
 const users: Record<string, { name: string; email: string }> = {

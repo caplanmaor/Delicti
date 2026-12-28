@@ -64,7 +64,7 @@ export class Engine extends EventEmitter {
   redactor: Redactor;
   readonly actions = new Map<string, ActionDef>();
   services: { proxy?: ProxyControl; browser?: BrowserControl } = {};
-  /** Ports on this computer that belong to Balrog itself. Agents may not send there, whatever the scope says. */
+  /** Ports on this computer that belong to Delicti itself. Agents may not send there, whatever the scope says. */
   readonly ownPorts = new Set<number>();
   private nextSendAt = 0;
   /** When each rate-limiting host may be sent agent requests again. */
@@ -311,7 +311,7 @@ export class Engine extends EventEmitter {
     if (task.mode !== 'auto' || !task.limits) throw new BlockedError('Agent requests need Auto mode with limits.');
     if (!inScope(this.scope, url)) throw new BlockedError(`Out of scope: ${url}`);
     const u = new URL(url);
-    if (this.ownPorts.has(Number(u.port)) && /^(localhost|127\.|\[)/.test(u.hostname)) throw new BlockedError('That is Balrog\'s own port, not the target.');
+    if (this.ownPorts.has(Number(u.port)) && /^(localhost|127\.|\[)/.test(u.hostname)) throw new BlockedError('That is Delicti\'s own port, not the target.');
     if (task.used.requests >= task.limits.maxRequests) throw new BlockedError(`Request limit reached (${task.limits.maxRequests}).`);
     return task;
   }

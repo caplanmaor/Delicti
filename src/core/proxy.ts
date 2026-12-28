@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import * as mockttp from 'mockttp';
+// Types only: the library is loaded when the proxy starts, because the npm package does not include it.
+import type * as mockttp from 'mockttp';
 import type { Engine, ProxyControl } from './engine.js';
 import type { HeaderPairs, MatchReplaceRule } from './types.js';
 import { inScope } from './scope.js';
@@ -69,17 +70,18 @@ export class Proxy implements ProxyControl {
       profilePorts: Object.fromEntries([...this.forwarders].map(([k, v]) => [k, v.port])),
     };
   }
-  caCertPath() { return path.join(this.dataDir, 'balrog-ca.pem'); }
+  caCertPath() { return path.join(this.dataDir, 'delicti-ca.pem'); }
 
   private async loadCa() {
     if (this.ca) return this.ca;
+    const mockttp = await import('mockttp');
     fs.mkdirSync(this.dataDir, { recursive: true });
-    const keyPath = path.join(this.dataDir, 'balrog-ca.key');
+    const keyPath = path.join(this.dataDir, 'delicti-ca.key');
     if (fs.existsSync(keyPath) && fs.existsSync(this.caCertPath())) {
       this.ca = { key: fs.readFileSync(keyPath, 'utf8'), cert: fs.readFileSync(this.caCertPath(), 'utf8') };
     } else {
       // Generated on this machine and never shared, so no two installs trust the same key.
-      this.ca = await mockttp.generateCACertificate({ subject: { commonName: 'Balrog Proxy CA', organizationName: 'Balrog (local testing only)' }, bits: 2048 });
+      this.ca = await mockttp.generateCACertificate({ subject: { commonName: 'Delicti Proxy CA', organizationName: 'Delicti (local testing only)' }, bits: 2048 });
       fs.writeFileSync(keyPath, this.ca.key, { mode: 0o600 });
       fs.writeFileSync(this.caCertPath(), this.ca.cert);
     }
@@ -90,6 +92,7 @@ export class Proxy implements ProxyControl {
   async start(port = 8080) {
     if (this.server) return;
     const ca = await this.loadCa();
+    const mockttp = await import('mockttp');
     const passthrough = this.engine.store.kvGet<string[]>('passthroughHosts', []);
     const server = mockttp.getLocal({
       https: { key: ca.key, cert: ca.cert, tlsPassthrough: passthrough.map((hostname) => ({ hostname })) },

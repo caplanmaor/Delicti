@@ -3,7 +3,7 @@ import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { callTool, INSTRUCTIONS, listTools, type Engine } from '../core/index.js';
 import { unfinishedWork } from '../core/coverage.js';
-import { compactClaude, compactHistory, FROM_BALROG, memoryOf, TESTER_SAYS, type HistoryMessage } from '../core/memory.js';
+import { compactClaude, compactHistory, FROM_DELICTI, memoryOf, TESTER_SAYS, type HistoryMessage } from '../core/memory.js';
 
 export interface ChatItem {
   id: number;
@@ -67,7 +67,7 @@ export class BuiltInAgent {
     if (!left) return null;
     this.nudges++;
     this.push({ role: 'note', text: `Not finished: ${left.short.join(', ')}. Continuing.` });
-    return `${FROM_BALROG} Depth is thorough and the work is not finished. ${left.tell} Carry on without asking. Requests you already sent count once you pass them to leads_credit on the lead they served; one lead can cover many paths that behaved the same, so never add a lead per path just to close the list. Then give your final report.`;
+    return `${FROM_DELICTI} Depth is thorough and the work is not finished. ${left.tell} Carry on without asking. Requests you already sent count once you pass them to leads_credit on the lead they served; one lead can cover many paths that behaved the same, so never add a lead per path just to close the list. Then give your final report.`;
   }
   private gen = 0;
   private run: Promise<void> = Promise.resolve();
@@ -229,7 +229,7 @@ export class BuiltInAgent {
       const model = this.model();
       const shorter = compactClaude(this.claude, () => memoryOf(this.engine));
       // After that the start of this run is gone, so a refusal goes back to the summary instead.
-      if (shorter !== this.claude) { this.claude = shorter; mark = shorter.findIndex((m) => typeof m.content === 'string' && m.content.startsWith(FROM_BALROG)) + 1; }
+      if (shorter !== this.claude) { this.claude = shorter; mark = shorter.findIndex((m) => typeof m.content === 'string' && m.content.startsWith(FROM_DELICTI)) + 1; }
       const res = await client.beta.messages.create({
         model, max_tokens: 16000,
         // A security tool's prompts can trip a safety classifier; a declined request is re-run on a fallback model.
@@ -250,7 +250,7 @@ export class BuiltInAgent {
         // Part-way through a run, one declined step should not throw the rest away: say so and let it carry on without that step.
         const lastTurn = this.claude[this.claude.length - 1];
         if (step > 0 && this.refusals++ < 2 && lastTurn?.role === 'user' && Array.isArray(lastTurn.content)) {
-          lastTurn.content.push({ type: 'text', text: '[Balrog, not the tester] Your last step was declined by the model provider\'s safety filter. Do not attempt that step or technique again. Record it on its lead as something for the tester to check by hand, then carry on with the rest of the testing.' });
+          lastTurn.content.push({ type: 'text', text: '[Delicti, not the tester] Your last step was declined by the model provider\'s safety filter. Do not attempt that step or technique again. Record it on its lead as something for the tester to check by hand, then carry on with the rest of the testing.' });
           this.push({ role: 'note', text: `The model declined one step${why}. The agent is carrying on without it.` });
           continue;
         }
@@ -289,7 +289,7 @@ export class BuiltInAgent {
       this.api = compactHistory(this.api as HistoryMessage[], () => memoryOf(this.engine));
       const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST', signal,
-        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'x-title': 'Balrog' },
+        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'x-title': 'Delicti' },
         body: JSON.stringify({ model: this.model(), messages: [{ role: 'system', content: `${INSTRUCTIONS}\n\n${this.state()}\n${STYLE}` }, ...this.api], tools, usage: { include: true } }),
       });
       if (!res.ok) throw new Error(`OpenRouter returned ${res.status}: ${(await res.text()).slice(0, 300)}`);

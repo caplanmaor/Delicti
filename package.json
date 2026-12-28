@@ -1,21 +1,42 @@
 {
-  "name": "balrog",
+  "name": "delicti",
   "version": "0.1.0",
-  "description": "Free, open source web security proxy where a person and an AI agent drive the same tools.",
+  "description": "Security test a web app from the terminal, by hand or with a coding agent. A finding counts only when a fixed rule sees the proof.",
+  "keywords": [
+    "security",
+    "security-testing",
+    "pentest",
+    "web-security",
+    "api-security",
+    "idor",
+    "access-control",
+    "proxy",
+    "ai-agent",
+    "cli"
+  ],
+  "homepage": "https://github.com/caplanmaor/Delicti#readme",
+  "bugs": {
+    "url": "https://github.com/caplanmaor/Delicti/issues"
+  },
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/caplanmaor/balrog.git"
+    "url": "git+https://github.com/caplanmaor/Delicti.git"
   },
   "engines": {
     "node": ">=22.13"
   },
-  "private": true,
   "type": "module",
   "main": "out/main/index.js",
   "bin": {
-    "balrog": "bin/balrog.mjs"
+    "delicti": "bin/delicti.mjs"
   },
+  "files": [
+    "bin",
+    "out/cli",
+    "docs/cli.md",
+    "AGENTS.md"
+  ],
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
@@ -24,7 +45,9 @@
     "start": "electron-vite preview",
     "test": "vitest run",
     "bench": "electron-vite build && electron out/main/bench.js",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "check:package": "node scripts/check-package.mjs",
+    "prepublishOnly": "npm run typecheck && npm test && npm run check:package"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -35,6 +58,7 @@
     "electron": "^45.8.2",
     "electron-vite": "^6.0.0",
     "lucide-react": "^1.96.0",
+    "mockttp": "^4.7.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^7.1.2",
@@ -43,7 +67,6 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
-    "mockttp": "^4.7.0",
     "ws": "^8.23.4",
     "zod": "^4.6.7"
   }

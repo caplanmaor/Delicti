@@ -16,7 +16,7 @@ export interface RunOptions {
 /** One unattended test with the built-in agent, for CI. Exit code: 0 nothing at or above the level, 4 findings, 1 did not finish. */
 export async function run(dataDir: string, o: RunOptions, print: (s: string) => void): Promise<number> {
   const t = parseTarget(o.target);
-  if (process.env.CI) checkCiCode(process.env.BALROG_APPROVAL, t); else new Approvals(dataDir).check(t);
+  if (process.env.CI) checkCiCode(process.env.DELICTI_APPROVAL, t); else new Approvals(dataDir).check(t);
   if (!(o.maxSpend > 0) || !(o.minutes > 0) || !Number.isInteger(o.maxRequests) || o.maxRequests < 1) throw new UsageError('The limits must be more than zero.');
   if (!['quick', 'thorough'].includes(o.depth)) throw new UsageError('--depth is quick or thorough.');
   if (!(SEVERITIES as readonly string[]).includes(o.failOn)) throw new UsageError(`--fail-on is one of: ${SEVERITIES.join(', ')}.`);
@@ -25,7 +25,7 @@ export async function run(dataDir: string, o: RunOptions, print: (s: string) => 
   // A folder of its own: it can run next to an open test, and nothing is carried over from an earlier run.
   const dir = path.join(dataDir, 'runs', new Date().toISOString().replace(/[:.]/g, '-'));
   fs.mkdirSync(dir, { recursive: true });
-  const engine = new Engine(path.join(dir, 'run.balrog'));
+  const engine = new Engine(path.join(dir, 'run.delicti'));
   const callbacks = new Callbacks(engine);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

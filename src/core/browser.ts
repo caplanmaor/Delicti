@@ -31,7 +31,7 @@ export function findBrowser(): { name: string; path: string } | null {
 
 /**
  * Starts the installed Chrome, Edge or Chromium with its own profile directory, pointed at the proxy.
- * The Balrog certificate is trusted by key fingerprint in that window only; nothing is installed system-wide,
+ * The Delicti certificate is trusted by key fingerprint in that window only; nothing is installed system-wide,
  * and the tester's everyday profile is never opened.
  */
 export class BrowserLauncher implements BrowserControl {

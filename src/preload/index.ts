@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
-contextBridge.exposeInMainWorld('balrog', {
+contextBridge.exposeInMainWorld('delicti', {
   /** Every tool in the interface goes through the same action layer the agents use. */
   action: (name: string, params?: unknown) => ipcRenderer.invoke('action', name, params),
   /** App-level controls that are never exposed to agents: model key, MCP tokens, chat. */

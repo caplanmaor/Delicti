@@ -3,7 +3,8 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   main: {
-    build: { lib: { entry: { index: 'src/main/index.ts', bench: 'src/bench/main.ts' }, formats: ['es'] } },
+    // Needed only by the desktop app, so it is not a dependency of the npm package.
+    build: { externalizeDeps: { include: ['mockttp'] }, lib: { entry: { index: 'src/main/index.ts', bench: 'src/bench/main.ts' }, formats: ['es'] } },
   },
   preload: {
     // A sandboxed preload must be CommonJS.

@@ -31,7 +31,7 @@ export class Projects {
     try { index = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* first run, or unreadable */ }
     if (!index || !Array.isArray(index.projects)) {
       // Project files that are already here (the single project of earlier versions, or a lost index) are picked up.
-      const found = fs.readdirSync(this.dir).filter((f) => f.endsWith('.balrog')).map((f) => f.slice(0, -'.balrog'.length));
+      const found = fs.readdirSync(this.dir).filter((f) => f.endsWith('.delicti')).map((f) => f.slice(0, -'.delicti'.length));
       const now = Date.now();
       index = { current: found[0] ?? null, projects: found.map((id) => ({ id, name: null, target: null, createdAt: now, lastOpened: now })) };
     }
@@ -46,7 +46,7 @@ export class Projects {
   private get(id: string) { return this.index.projects.find((p) => p.id === id); }
   private need(id: string) { const p = this.get(id); if (!p) throw new Error('No such project.'); return p; }
 
-  pathOf(id: string) { return path.join(this.dir, `${id}.balrog`); }
+  pathOf(id: string) { return path.join(this.dir, `${id}.delicti`); }
   /** Where this project's test browsers keep their profiles, so a sign-in never carries over to another project. */
   profilesOf(id: string) { return path.join(this.dir, `${id}.profiles`); }
   get current(): ProjectInfo { return this.need(this.index.current!); }

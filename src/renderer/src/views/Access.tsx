@@ -56,7 +56,7 @@ export function AccessView({ nav, go }: ViewProps) {
       <div className="steps">
         <div className="step">
           <h4>1. Sign in as two users</h4>
-          <p className="muted small">Each browser has its own profile and trusts the Balrog certificate only in that window. Sign in here yourself, or give the agent two test accounts in the chat and it signs in for you.</p>
+          <p className="muted small">Each browser has its own profile and trusts the Delicti certificate only in that window. Sign in here yourself, or give the agent two test accounts in the chat and it signs in for you.</p>
           <div className="row">
             {names.map((n) => {
               const id = ids?.find((i) => i.name === n);

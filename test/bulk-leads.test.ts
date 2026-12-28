@@ -8,7 +8,7 @@ import { plan, positions } from '../src/core/bulk.js';
 import { judge } from '../src/core/accessTester.js';
 
 const AGENT: Actor = { kind: 'agent', name: 'bot' };
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'balrog-bulk-'));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-bulk-'));
 let engine: Engine;
 let port = 0;
 let hits: string[] = [];

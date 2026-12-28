@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 /**
- * Keeps two Balrogs out of one data folder: both would send at the full rate and overwrite each other's records.
+ * Keeps two Delictis out of one data folder: both would send at the full rate and overwrite each other's records.
  * An open exclusive transaction is the lock, so the operating system lets go of it when the process ends, however it ends.
  * Returns the release function, or null when another process holds it.
  */
