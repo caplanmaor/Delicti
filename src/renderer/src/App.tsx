@@ -10,6 +10,7 @@ import { ProjectMenu } from './views/Projects';
 import { SiteMapView, CallbacksView, DecoderView, CompareView, HistoryView } from './views/Tools';
 import { SettingsView } from './views/Settings';
 import { Icon, IconButton } from './icons';
+import { Mark, Wordmark } from './logo';
 
 // What the tester looks at all day sits at the top of the rail; the workbenches they reach for now and then sit under Tools.
 const MAIN: { id: string; label: string }[] = [
@@ -119,8 +120,7 @@ export function App() {
     <div className={slim ? 'app slim' : 'app'} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }} onDrop={drop}>
       <aside className="rail">
         <div className="brand">
-          <svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22"><rect width="22" height="22" rx="6" fill="var(--accent-solid)" /><circle cx="11" cy="12.6" r="4.2" fill="#fff" /></svg>
-          <span className="nav-label">Delicti</span>
+          {slim ? <Mark /> : <Wordmark />}
         </div>
         <nav className="rail-nav" aria-label="Main">
           {MAIN.map(item)}

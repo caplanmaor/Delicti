@@ -269,6 +269,8 @@ textarea.notes { display: block; width: 100%; box-sizing: border-box; margin-top
 .app.slim .rail { width: 53px; }
 .rail .brand { height: 28px; padding: 0 7px; font-size: 14px; font-weight: 650; letter-spacing: -0.01em; gap: 10px; white-space: nowrap; }
 .rail .brand svg { flex: none; }
+.wordmark { height: 20px; width: 117px; }
+.mark { height: 24px; width: 24px; }
 .rail-nav { flex: 1; display: flex; flex-direction: column; gap: 1px; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .rail-foot { display: flex; flex-direction: column; gap: 1px; padding-top: 8px; border-top: 1px solid var(--line); }
 .rail-head { height: 30px; padding: 12px 10px 0; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); white-space: nowrap; }
