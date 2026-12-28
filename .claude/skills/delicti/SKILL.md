@@ -7,7 +7,7 @@ description: Test a running web app or API for security problems with Delicti, s
 
 Delicti sends the requests, keeps them as evidence, and confirms a finding only when a fixed rule sees proof. You decide what to try.
 
-Run it with `npx delicti`, written `delicti` below. In a clone of the repository, use `node <folder>/bin/delicti.mjs` after `npm install`.
+Run it with `npx @delicti/cli`, written `delicti` below. In a clone of the repository, use `node <folder>/bin/delicti.mjs` after `npm install`.
 
 1. `delicti start http://localhost:<port>`. Add `--source <folder>` if you have the target's code. If it ends with exit code 3, show the person what it printed and wait.
 2. `delicti guide`. Read all of it: it is the method, and the rest of this page is only the outline.

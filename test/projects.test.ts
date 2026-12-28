@@ -99,3 +99,7 @@ describe('data from before the project was renamed', () => {
     expect(bringOldData(was, now)).toBe(false);
   });
 });
+
+it('the desktop app keeps its data in a folder of its own name, whatever the npm package is called', () => {
+  expect(JSON.parse(fs.readFileSync('package.json', 'utf8')).productName).toBe('delicti');
+});

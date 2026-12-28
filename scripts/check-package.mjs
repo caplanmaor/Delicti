@@ -18,7 +18,7 @@ fs.mkdirSync(app);
 const file = fs.readdirSync(dir).find((f) => f.endsWith('.tgz'));
 npm(['install', '--no-audit', '--no-fund', `../${file}`], app);
 
-const bin = path.join(app, 'node_modules', 'delicti', 'bin', 'delicti.mjs');
+const bin = path.join(app, 'node_modules', '@delicti', 'cli', 'bin', 'delicti.mjs');
 const run = (args, want, exit = 0) => {
   const r = spawnSync(process.execPath, [bin, ...args], { cwd: app, env, encoding: 'utf8', timeout: 60000 });
   const out = r.stdout + r.stderr;
@@ -38,7 +38,7 @@ try {
   run(['version'], new RegExp(version.replaceAll('.', '\\.')));
   run(['help'], /start/);
   run(['guide'], /./);
-  run(['start', 'https://example.com'], /npx delicti/, 3);
+  run(['start', 'https://example.com'], /npx @delicti\/cli/, 3);
   run(['start', `http://127.0.0.1:${port}`], /./);
   run(['send', 'GET', '/'], /200/);
   run(['report', '--out', 'report.md'], /./);

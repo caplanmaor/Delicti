@@ -53,7 +53,7 @@ export class Approvals {
 }
 
 /** How this copy of Delicti is started, for messages people can paste. */
-export const launcher = () => { const f = process.argv[1] ?? ''; return /[\\/]node_modules[\\/]/.test(f) ? 'npx delicti' : `node "${/delicti(\.mjs)?$/.test(f) ? f : 'bin/delicti.mjs'}"`; };
+export const launcher = () => { const f = process.argv[1] ?? ''; return /[\\/]node_modules[\\/]/.test(f) ? 'npx @delicti/cli' : `node "${/delicti(\.mjs)?$/.test(f) ? f : 'bin/delicti.mjs'}"`; };
 
 // ---------------------------------------------------------------- approval for CI
 // The checksum catches typing mistakes and made-up values. It is not a signature: whoever can edit the CI settings can allow a target.

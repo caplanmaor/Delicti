@@ -1,6 +1,6 @@
 # Delicti in the terminal
 
-Run it with `npx delicti`, or install it once with `npm install -g delicti` and type `delicti`. In a clone of the repository, use `node bin/delicti.mjs` after `npm install`. `delicti help` lists everything.
+Run it with `npx @delicti/cli`, or install it once with `npm install -g @delicti/cli` and type `delicti`. In a clone of the repository, use `node bin/delicti.mjs` after `npm install`. `delicti help` lists everything.
 
 `start` opens a test in a small background process that keeps the project, the limits and the pace between commands. It ends with `stop`, or after 8 hours without a command. Projects are kept in `~/.delicti`, or in the folder named by `DELICTI_HOME`. In a clone, `delicti app` opens them in the desktop app.
 
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: npm ci && (npm start &) && npx --yes wait-on http://localhost:3000
-      - run: npx --yes delicti@0.1.0 run http://localhost:3000 --max-spend 2 --out report.md
+      - run: npx --yes @delicti/cli@0.1.0 run http://localhost:3000 --max-spend 2 --out report.md
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DELICTI_ACCOUNTS: ${{ secrets.DELICTI_ACCOUNTS }} # such as: alice / password and bob / password
