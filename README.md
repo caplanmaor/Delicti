@@ -1,4 +1,9 @@
-# Delicti
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/caplanmaor/Delicti/main/docs/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/caplanmaor/Delicti/main/docs/logo-light.svg" alt="Delicti" width="380">
+  </picture>
+</h1>
 
 > **Early version.** Commands, reports and saved projects may still change between versions. It used to be called Balrog.
 
