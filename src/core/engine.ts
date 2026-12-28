@@ -72,7 +72,7 @@ export class Engine extends EventEmitter {
   /** When each rate-limiting host may be sent agent requests again. */
   private restUntil = new Map<string, number>();
   private signIns = new SignInGuard(() => this.store);
-  private changes = new ChangeGuard(() => this.store, () => this.identities);
+  private changes = new ChangeGuard(() => this.store, () => this.identities, (s) => this.redactor.redactText(s));
   /** Sign-ins to one account go out one at a time, so the guard sees each answer before the next is sent. */
   private signInQueue = new Map<string, Promise<unknown>>();
   /** Bulk attacks in flight, so they can be stopped. */
@@ -168,6 +168,12 @@ export class Engine extends EventEmitter {
   }
 
   async dispatch(actor: Actor, name: string, rawParams: unknown = {}, opts: { reason?: string; approvalId?: number; leadId?: number } = {}): Promise<ActionResult> {
+    const out = await this.perform(actor, name, rawParams, opts);
+    // A refusal or an error can quote the request, with its real secrets already put back.
+    return actor.kind === 'agent' && 'message' in out && out.message ? { ...out, message: this.redactor.redactText(out.message) } : out;
+  }
+
+  private async perform(actor: Actor, name: string, rawParams: unknown, opts: { reason?: string; approvalId?: number; leadId?: number }): Promise<ActionResult> {
     const def = this.actions.get(name);
     if (!def) return { status: 'error', message: `Unknown action: ${name}` };
     const agent = actor.kind === 'agent';
@@ -176,7 +182,7 @@ export class Engine extends EventEmitter {
 
     const given = (rawParams ?? {}) as Record<string, unknown>;
     const parsed = def.schema.safeParse(agent ? { ...this.redactor.restoreDeep(given), ...Object.fromEntries((def.asIs ?? []).filter((k) => k in given).map((k) => [k, given[k]])) } : given);
-    if (!parsed.success) return { status: 'error', message: parsed.error.issues.map((i) => `${i.path.join('.') || 'params'}: ${i.message}`).join('; ') };
+    if (!parsed.success) return { status: 'error', message: parsed.error.issues.map((i) => i.path.length && /received undefined/.test(i.message) ? `"${i.path.join('.')}" is missing` : `${i.path.join('.') || 'params'}: ${i.message}`).join('; ') };
     const params: any = parsed.data;
 
     const leadId = opts.leadId && this.store.getLead(opts.leadId) ? opts.leadId : null;

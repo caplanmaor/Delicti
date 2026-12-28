@@ -21,6 +21,9 @@ const VERSION = /^(v\d+([.]\d+)*|\d{4}-\d{2}(-\d{2})?)$/i;
 /** Words that are also likely names for a test user, and say nothing about whose record a path is. */
 const COMMON = /^(users?|admins?|owner|other|me|test|guest|staff)$/i;
 
+/** Kinds of record that are used through a token. */
+const BY_TOKEN = /(^|-)(invitation|invite)$/;
+
 const isId = (s: string) => !VERSION.test(s) && (LONG_ID.test(s) || /\d{2,}/.test(s) || /[-_.]\d+$/.test(s));
 const words = (s: string) => s.replace(/\.(php|aspx?|jsp|do|json|cgi)$/i, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 const verbOf = (s: string) => words(s)[0] ?? '';
@@ -83,7 +86,7 @@ function effectOf(req: ParsedRequest, a: Address, body: [string, string][]): 'de
 }
 
 export class ChangeGuard {
-  constructor(private store: () => Store, private identities: () => Record<string, Identity>) {}
+  constructor(private store: () => Store, private identities: () => Record<string, Identity>, private hide: (text: string) => string) {}
   private created() { return this.store().kvGet<string[]>('created', []); }
 
   /** Why an agent may not send this, or null. `as` is the test user it is sent as, if any. */
@@ -99,7 +102,8 @@ export class ChangeGuard {
     const verb = a.segs.some((s) => UPDATES.test(verbOf(s)));
     // An ordinary POST adds something: an id in its body is part of what is added. In its path it is the record acted on.
     const named = effect === 'update' && method === 'POST' && !verb ? inPath : namedIn(a, [...a.query, ...body], people);
-    const what = `${method} ${a.segs.length ? `/${a.segs.join('/')}` : '/'}`.slice(0, 200);
+    // Secrets are hidden before anything is cut short: half a token would no longer be recognised as one.
+    const what = this.hide(`${method} ${a.segs.length ? `/${a.segs.join('/')}` : '/'}`).slice(0, 200);
     if (!named.length) {
       if (effect === 'update' || method === 'GET' || method === 'HEAD') return null;
       if (/^(sessions?|logout|sign-?out|tokens?)$/i.test(a.segs.at(-1) ?? '')) return null;
@@ -109,7 +113,7 @@ export class ChangeGuard {
     for (const n of named) {
       if (n.kinds.some((k) => made.has(keyOf(host, k, n.id)))) continue;
       if (effect === 'update' && as && ids[as] && this.owns(host, as, n)) continue;
-      return `Not sent: ${what} would ${effect === 'delete' ? 'delete' : 'change'} ${n.kinds[0] ?? 'record'} ${n.id.slice(0, 60)}, which was not created in this test${effect === 'delete' ? '' : as && ids[as] ? `, and no recorded reply shows it is ${as}'s own` : ', and the request is not sent as a test user'}. ${HOW}`;
+      return `Not sent: ${what} would ${effect === 'delete' ? 'delete' : 'change'} ${n.kinds[0] ?? 'record'} ${this.hide(n.id).slice(0, 60)}, which was not created in this test${effect === 'delete' ? '' : as && ids[as] ? `, and no recorded reply shows it is ${as}'s own` : ', and the request is not sent as a test user'}. ${HOW}`;
     }
     return null;
   }
@@ -149,6 +153,8 @@ export class ChangeGuard {
         for (const r of at) if (r && typeof r === 'object' && !Array.isArray(r)) for (const [k, v] of Object.entries(r)) {
           const about = /^(.+?)[_-]?(id|uuid|guid)$/i.exec(k)?.[1];
           if ((typeof v === 'string' || typeof v === 'number') && (/^_?(id|uuid|guid)$/i.test(k) || (about && kindOf(about) === kind))) ids.push(String(v));
+          // An invitation is accepted with its token, not its id. Only the token in the reply that created it counts.
+          else if (typeof v === 'string' && v.length >= 16 && BY_TOKEN.test(kind) && /^(token|code)$/i.test(k)) ids.push(v);
         }
       } catch { /* not JSON */ }
     }

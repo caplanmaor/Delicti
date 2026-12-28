@@ -10,6 +10,7 @@ import { endpointOf } from './leads.js';
 import { authHeadersOf, buildReplay, findObjectIds, judge, type Verdict } from './accessTester.js';
 import { signInUser } from './actions3.js';
 import { assembledReply, isStream } from './aiPack.js';
+import { readable, zipText } from './zip.js';
 import { makeJwt, DECODER_OPS, diffLines, peel, transform } from './decoder.js';
 
 const targetSchema = z.object({ scheme: z.enum(['http', 'https']), host: z.string().min(1), port: z.number().int().min(1).max(65535) });
@@ -18,6 +19,8 @@ const none = z.object({});
 
 function bodyText(body: Buffer, mime: string | null, max: number): string {
   if (!body.length) return '';
+  const inside = zipText(body);
+  if (inside !== null) return inside.length > max ? `${inside.slice(0, max)}\n[truncated]` : inside;
   if (!looksText(body, mime)) return `[binary body, ${body.length} bytes]`;
   const text = body.subarray(0, max).toString('utf8');
   return body.length > max ? `${text}\n[truncated, ${body.length} bytes in total]` : text;
@@ -45,6 +48,9 @@ const tabView = (t: SenderTab) => {
   const fields = fieldsOf(t.raw);
   return { ...t, pinned: Object.fromEntries(t.pins.map((p) => [p, fields[p] ?? null])) };
 };
+
+/** The same response with a zip body unpacked, so that data inside an export is compared too. */
+const open = <T extends { body: Buffer }>(r: T): T => ({ ...r, body: readable(r.body) });
 
 function kvSetting<T>(e: Engine, key: string, value: T, topic: string) {
   const previous = e.store.kvGet<unknown>(key, null);
@@ -536,7 +542,7 @@ export function registerActions(e: Engine) {
         }
         const b = await go(signedInAgain.includes(p.other) ? other.auth[hostKey(rec)] ?? otherAuth : otherAuth, p.other);
         const anon = await go(null, 'signed out');
-        const j = judge(a.response, b.response, anon.response, owner.markers);
+        const j = judge(open(a.response), open(b.response), open(anon.response), owner.markers);
         const sends = { owner: a.id, other: b.id, signedOut: anon.id };
         const row: (typeof results)[number] = { requestId: rec.id, method: rec.method, url, verdict: j.verdict, reasons: j.reasons, sends };
         if (j.verdict === 'confirmed' || j.verdict === 'needs_review') {

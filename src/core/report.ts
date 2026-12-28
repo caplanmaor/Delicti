@@ -4,6 +4,7 @@ import { BlockedError, type Finding, type RequestRecord } from './types.js';
 import { buildReplay, isAuthHeader } from './accessTester.js';
 import { signInUser } from './actions3.js';
 import { CHECKS, coverageOf, unfinishedWork, type Check } from './coverage.js';
+import { readable } from './zip.js';
 import { assembledReply, isStream, leakIn, loose, replyText } from './aiPack.js';
 
 export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
@@ -41,7 +42,7 @@ export function curlOf(r: RequestRecord, real = false): string {
 /** The part of a response worth quoting: the lines around what proved the finding, or the start of the body. */
 function excerpt(r: RequestRecord, markers: string[]): string {
   // An assistant's reply is quoted as the user reads it, not as the pieces it arrived in.
-  const body = ((r.status === 101 || isStream(r)) && assembledReply(r)) || r.respBody.toString('utf8');
+  const body = ((r.status === 101 || isStream(r)) && assembledReply(r)) || readable(r.respBody).toString('utf8');
   const hit = markers.map((m) => body.indexOf(m)).find((i) => i >= 0);
   const from = hit === undefined ? 0 : Math.max(0, hit - 200);
   const text = body.slice(from, from + 600).replace(/[^\x09\x0a\x0d\x20-\x7e\u00a0-\uffff]/g, '.');
@@ -179,7 +180,7 @@ export function registerReportActions(e: Engine) {
       const first = sends[0].response;
       // A reply that arrives in pieces is put together first: what proved the finding may be split across them.
       const said = shown.status === null ? '' : replyText({ status: shown.status, respHeaders: shown.headers, respBody: shown.body, mime: null } as unknown as RequestRecord);
-      const text = `${shown.headers.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\n${shown.body.toString('utf8')}\n${said}`;
+      const text = `${shown.headers.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\n${readable(shown.body).toString('utf8')}\n${said}`;
       let there = markers.length > 0 && (f.kind === 'prompt-leak' ? markers.some((m) => loose(text).includes(loose(m))) : markers.some((m) => text.includes(m)));
       // A leak is checked by its rule again: the address the assistant writes may differ from last time and still carry the user's data.
       if (f.kind === 'leak' && !there && said && x.owner) there = !!leakIn(said, recs.at(-1)!, e.identities[x.owner]?.markers ?? []).hit;
@@ -207,7 +208,7 @@ export function registerReportActions(e: Engine) {
       }
       else if (there) { result = 'still there'; why = `The response still contains what proved it (status ${shown.status}).`; }
       else if (shown.status === null) { result = 'unclear'; why = `No response: ${shown.error ?? 'the target did not answer'}.`; }
-      else if (f.kind === 'idor' && !markers.some((m) => first.body.toString('utf8').includes(m))) { result = 'unclear'; why = `The owner's own request no longer returns their data (status ${first.status}), so there is nothing to compare. The object may be gone or the session may have run out.`; }
+      else if (f.kind === 'idor' && !markers.some((m) => readable(first.body).toString('utf8').includes(m))) { result = 'unclear'; why = `The owner's own request no longer returns their data (status ${first.status}), so there is nothing to compare. The object may be gone or the session may have run out.`; }
       else if (shown.status >= 500) { result = 'unclear'; why = `The target answered ${shown.status}.`; }
       else if (!markers.length) { result = 'unclear'; why = 'This finding has no recorded text to look for.'; }
       else { result = 'fixed'; why = `The same request no longer returns it (status ${shown.status}).`; }

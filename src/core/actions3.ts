@@ -18,10 +18,13 @@ function asUser(e: Engine, raw: string, target: { host: string; port: number }, 
   if (!id) throw new Error(`No test user "${name}". Known: ${Object.keys(e.identities).join(', ') || 'none'}.`);
   const auth = id.auth[hostKey(target)] ?? id.auth[target.host];
   if (!auth) throw new BlockedError(`${name} has no session on ${hostKey(target)}. Sign them in there first.`);
-  const [head, ...rest] = raw.split(/\r?\n\r?\n/);
+  // Only the first blank line ends the headers. The body goes out exactly as written: a file upload has blank lines of its own.
+  const gap = /\r?\n\r?\n/.exec(raw);
+  const head = gap ? raw.slice(0, gap.index) : raw;
+  const body = gap ? raw.slice(gap.index + gap[0].length) : '';
   const lines = head.split(/\r?\n/).filter((l, i) => i === 0 || !isAuthHeader(l.slice(0, l.indexOf(':')).trim().toLowerCase()));
   for (const [k, v] of Object.entries(auth)) lines.push(`${k}: ${v}`);
-  return `${lines.join('\n')}\n\n${rest.join('\n\n')}`;
+  return `${lines.join('\n')}\n\n${body}`;
 }
 
 /** Signs a test user in again by replaying the requests saved for it, and stores the fresh session. */

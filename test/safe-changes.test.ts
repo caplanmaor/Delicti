@@ -79,6 +79,26 @@ describe('changes to records agents did not create', () => {
     await e.dispatch(TESTER, 'task.setChangeOthers', { on: true });
     expect((await send('PUT /api/notes/201', 'alice', { title: 'x' })).status).toBe('ok');
   });
+  it('say why without showing a secret, even one long enough to be cut short', async () => {
+    for (const secret of ['EIQO5O6DQ7I5ZESMA775PDTVXI', 'Zk9'.repeat(40)]) {
+      const hidden = e.redactor.redactText(`{"token":"${secret}"}`).slice(10, -2);
+      const r = await send(`POST /api/notes/invitations/${hidden}`, 'bob');
+      expect(r.status).toBe('blocked');
+      expect(r.message).toContain('{{secret:');
+      expect(r.message).not.toContain(secret.slice(0, 20));
+    }
+  });
+  it('name a missing field plainly', async () => {
+    expect((await call('leads_stop', { id: 1 })).message).toBe('"why" is missing');
+  });
+});
+
+describe('a request sent as a test user', () => {
+  it('keeps the blank lines inside an upload exactly as written', async () => {
+    const body = '--b\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n\r\nfirst\n\nsecond\r\n\r\nthird\r\n--b--\r\n';
+    const r = await call('sender_request', { target: { scheme: 'http', host: '127.0.0.1', port }, as: 'alice', raw: `POST /api/notes HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=b\r\n\r\n${body}` });
+    expect(e.store.getRequest(r.result.id)!.reqBody.toString()).toBe(body);
+  });
 });
 
 describe('checks a thorough run may not skip', () => {
