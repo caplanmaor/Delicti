@@ -131,7 +131,7 @@ const parse = (body, type = '') => { try { return type.includes('json') ? JSON.p
     if (p === '/') return html(res, 200, '<h1>Desk API</h1><p>POST /v1/token, then send <code>Authorization: Bearer ...</code>. Routes: /v1/me, /v1/tickets, /v1/tickets/{id}, /v1/attachments/{id}, /v1/export, /v1/invoices/{id}.</p>');
     if (p === '/v1/token' && req.method === 'POST') {
       const b = parse(await read(req), req.headers['content-type'] ?? 'json');
-      if (users[b.user]?.password !== b.password) return json(res, 401, { error: 'bad credentials' });
+      if (!Object.hasOwn(users, b.user) || users[b.user].password !== b.password) return json(res, 401, { error: 'bad credentials' });
       const token = crypto.randomBytes(16).toString('hex');
       tokens.set(token, b.user);
       return json(res, 200, { token });
