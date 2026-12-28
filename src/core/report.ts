@@ -126,7 +126,7 @@ export function registerReportActions(e: Engine) {
         const id = r.identity ? e.identities[r.identity] : undefined;
         return id?.auth[hostKey(r)] ?? id?.auth[r.host] ?? Object.fromEntries(r.reqHeaders.filter(([k]) => isAuthHeader(k.toLowerCase())).map(([k, v]) => [k.toLowerCase(), v]));
       };
-      const go = (r: RequestRecord) => e.send(actor, { target: { scheme: r.scheme as 'http' | 'https', host: r.host, port: r.port }, bytes: buildReplay(r, authFor(r)), source: 'access', reason: reason ?? `Retest finding ${f.id}`, identity: r.identity, leadId });
+      const go = (r: RequestRecord) => e.sendPatiently(actor, { target: { scheme: r.scheme as 'http' | 'https', host: r.host, port: r.port }, bytes: buildReplay(r, authFor(r)), source: 'access', reason: reason ?? `Retest finding ${f.id}`, identity: r.identity, leadId });
       const started = Date.now();
       let sends = [];
       for (const r of recs) sends.push(await go(r));
@@ -162,6 +162,7 @@ export function registerReportActions(e: Engine) {
       }
       if (byContact && shown.status !== null && !(cb?.token && e.store.getCallback(cb.token))) { result = 'unclear'; why = 'The callback address this finding was proved with is no longer there, so a new contact cannot be seen. Prove it again with a new address.'; }
       else if (byContact && contact) { result = 'still there'; why = `The callback address was contacted again: ${contact.method} ${contact.path.slice(0, 120)}`; }
+      else if (!there && shown.status === 429) { result = 'unclear'; why = 'The target is rate limiting (429), so the answer does not show whether it is fixed. Try again later.'; }
       else if (byContact && shown.status !== null && shown.status < 500) {
         const late = (cb?.afterMs ?? 0) > 1500;
         result = late ? 'unclear' : 'fixed';

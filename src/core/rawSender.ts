@@ -17,6 +17,15 @@ export interface RawResponse {
   error: string | null;
 }
 
+/** How many seconds a rate-limiting target asks to be left alone, between 1 and 60. Null when the answer is not a rate limit. */
+export function rateLimitWait(res: Pick<RawResponse, 'status' | 'headers'>, now = Date.now()): number | null {
+  if (res.status !== 429 && res.status !== 503) return null;
+  const text = header(res.headers, 'retry-after')?.trim() ?? '';
+  const asked = /^\d+$/.test(text) ? Number(text) : text ? (Date.parse(text) - now) / 1000 : NaN;
+  if (res.status === 503 && !(asked > 0)) return null;
+  return Math.min(Math.max(asked || 10, 1), 60);
+}
+
 const MAX_RESPONSE = 50 * 1024 * 1024;
 
 /**

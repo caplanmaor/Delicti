@@ -102,7 +102,7 @@ export function registerActions(e: Engine) {
   e.define({
     name: 'task.get', tool: 'agent', effect: 'read', schema: none,
     description: 'Read the control mode, limits, usage, whether the tester has taken over, and the last hand-back note.',
-    run: (e) => ({ result: { ...e.task, confirmChanges: e.confirmChanges, depth: e.depth, lastHandBack: e.store.kvGet('lastHandBack', null) } }),
+    run: (e) => ({ result: { ...e.task, confirmChanges: e.confirmChanges, changeOthers: e.changeOthers, depth: e.depth, lastHandBack: e.store.kvGet('lastHandBack', null) } }),
   });
   e.define({
     name: 'task.setMode', tool: 'agent', effect: 'control',
@@ -124,6 +124,11 @@ export function registerActions(e: Engine) {
     name: 'task.setConfirmChanges', tool: 'agent', effect: 'control', schema: z.object({ on: z.boolean() }),
     description: 'Whether agent requests that may change data (anything but GET, HEAD and OPTIONS) wait for the tester. Sensitive endpoints always wait.',
     run: (e, p) => { e.store.kvSet('confirmChanges', p.on); e.changed('task'); return { detail: p.on ? 'ask first' : 'do not ask' }; },
+  });
+  e.define({
+    name: 'task.setChangeOthers', tool: 'agent', effect: 'control', schema: z.object({ on: z.boolean() }),
+    description: 'Whether agents may change and delete records they did not create. Off by default.',
+    run: (e, p) => { e.store.kvSet('changeOthers', p.on); e.changed('task'); return { detail: p.on ? 'allowed' : 'not allowed' }; },
   });
   e.define({
     name: 'task.setLimits', tool: 'agent', effect: 'control',
@@ -471,7 +476,7 @@ export function registerActions(e: Engine) {
   });
   const runSchema = z.object({
     requestIds: z.array(z.number().int()).min(1).max(500), owner: z.string(), other: z.string(),
-    includeUnsafe: z.boolean().default(false).describe('Also replay requests that may change data. Each replay can alter or delete real records.'),
+    includeUnsafe: z.boolean().default(false).describe('Also replay requests that may change data. Each replay can alter or delete real records, so agents can do this only with records created in this work.'),
   });
   /** A GraphQL query sent by POST only reads. A mutation, or anything else sent by POST, may change data. */
   const readOnly = (r: RequestRecord) => {
@@ -509,9 +514,15 @@ export function registerActions(e: Engine) {
           results.push({ requestId: rec.id, method: rec.method, url, verdict: 'skipped', reasons: [`${p.other} has not signed in to ${rec.host} through the proxy.`], sends: {} });
           continue;
         }
+        // Checked before the first of the three is sent, so a replay that may not finish never starts.
+        const held = actor.kind === 'agent' ? [p.other, 'signed out'].map((who) => e.changeHeld(target, buildReplay(rec, null), who)).find((x) => x) : null;
+        if (held) {
+          results.push({ requestId: rec.id, method: rec.method, url, verdict: 'skipped', reasons: [held], sends: {} });
+          continue;
+        }
         const ownerAuth = owner.auth[hostKey(rec)] ?? owner.auth[rec.host] ?? authHeadersOf(rec.reqHeaders);
         const go = (auth: Record<string, string> | null, identity: string) =>
-          e.send(actor, { target, bytes: buildReplay(rec, auth), source: 'access', reason: reason ?? 'Access Tester replay', identity, leadId: ctx.leadId });
+          e.sendPatiently(actor, { target, bytes: buildReplay(rec, auth), source: 'access', reason: reason ?? 'Access Tester replay', identity, leadId: ctx.leadId });
         let a = await go(ownerAuth, p.owner);
         // The owner being refused usually means the session ran out. With a saved sign-in, sign both in again once and carry on.
         if (a.response.status === 401 && !signedInAgain.length && owner.signIn) {

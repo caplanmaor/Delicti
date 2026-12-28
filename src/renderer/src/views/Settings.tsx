@@ -84,6 +84,7 @@ export function SettingsView(_p: ViewProps) {
             </select>
           </label>
           <label className="check" style={{ alignSelf: 'flex-end' }}><input type="checkbox" checked={!!task?.confirmChanges} onChange={(e) => act('task.setConfirmChanges', { on: e.target.checked }).catch(() => {})} /> Ask me before requests that may change data (POST, PUT, DELETE...)</label>
+          <label className="check" style={{ alignSelf: 'flex-end' }}><input type="checkbox" checked={!!task?.changeOthers} onChange={(e) => act('task.setChangeOthers', { on: e.target.checked }).catch(() => {})} /> Let agents change and delete records they did not create</label>
         </div>
         <div className="row">
           <label>Most agent requests<input type="number" value={limits.maxRequests} onChange={(e) => setLimits({ ...limits, maxRequests: Number(e.target.value) })} /></label>

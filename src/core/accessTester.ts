@@ -91,6 +91,9 @@ export function judge(asOwner: Resp, asOther: Resp, signedOut: Resp, ownerMarker
   if (anonHits.length) {
     return { ...base, verdict: 'confirmed', markersFound: anonHits, reasons: [`The signed-out response contains the owner's data: ${anonHits.map((m) => JSON.stringify(m)).join(', ')}.`] };
   }
+  if (asOther.status === 429) {
+    return { ...base, verdict: 'inconclusive', reasons: ['The target is rate limiting (429), so the answer does not show whether the other user is allowed this. Try again later.'] };
+  }
   if (!ok(asOther)) {
     return { ...base, verdict: 'enforced', reasons: [`The other user received ${asOther.status ?? 'no response'}.`] };
   }

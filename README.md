@@ -32,12 +32,12 @@ To see it in action, start the vulnerable practice apps with `node scripts/vuln-
 
 ## Before you point it at something real
 
-Only test systems you have permission to test. The agent stays inside the scope you set and has request and spend limits, but it doesn't ask before each request, including ones that change data. You can turn on approvals in Settings.
+Only test systems you have permission to test. The agent stays inside the scope you set and has request and spend limits, but it doesn't ask before each request, including ones that change data. It holds back changes to records it didn't create, unless they are a test user's own or you allow it in Settings, but it can't recognize every such request (GraphQL changes, for example). You can also turn on approvals in Settings.
 
 Your projects stay on your computer, but whatever the agent reads goes to your model provider. Balrog strips out cookies, tokens and recognizable keys first. It doesn't strip personal data.
 
 ## Contributing
 
-`npm run dev` starts the app with live reload and `npm test` runs the tests. It's all TypeScript. Start with `src/core/engine.ts`, which every action goes through, whether it comes from you or an agent. Issues and pull requests are welcome.
+`npm run dev` starts the app with live reload and `npm test` runs the tests. `npm run bench` runs the agent against the practice apps with your own key and scores what it found; `npm run bench -- --help` lists the options. It's all TypeScript. Start with `src/core/engine.ts`, which every action goes through, whether it comes from you or an agent. Issues and pull requests are welcome.
 
 Licensed under [Apache 2.0](LICENSE).

@@ -4,7 +4,9 @@ import { Store } from './store.js';
 import { Redactor } from './redact.js';
 import { inScope, SAFE_METHODS } from './scope.js';
 import { parseRequest, urlOf } from './httpText.js';
-import { sendRaw, type RawResponse } from './rawSender.js';
+import { rateLimitWait, sendRaw, type RawResponse } from './rawSender.js';
+import { signInOf, signInResult, SignInGuard } from './signInGuard.js';
+import { ChangeGuard } from './changeGuard.js';
 import { authHeadersOf } from './accessTester.js';
 import {
   actorLabel, BlockedError, type ActionResult, type Actor, type Identity, type Scope, type Source, type Target, type TaskState,
@@ -30,6 +32,11 @@ export interface ActionDef<S extends z.ZodType = z.ZodType> {
   /** Network actions list every request they will send so scope, limits and approval are checked first. */
   targets?: (e: Engine, params: z.infer<S>, agent?: boolean) => { url: string; method: string; text?: string }[];
   run: (e: Engine, params: z.infer<S>, actor: Actor, reason: string | null, ctx: { leadId: number | null }) => Promise<RunOutput> | RunOutput;
+}
+
+export interface SendRequest {
+  target: Target; bytes: Buffer; source: Source; reason?: string | null; identity?: string | null; timeoutMs?: number; leadId?: number | null;
+  exchange?: () => Promise<RawResponse>;
 }
 
 export interface ProxyControl {
@@ -58,6 +65,12 @@ export class Engine extends EventEmitter {
   readonly actions = new Map<string, ActionDef>();
   services: { proxy?: ProxyControl; browser?: BrowserControl } = {};
   private nextSendAt = 0;
+  /** When each rate-limiting host may be sent agent requests again. */
+  private restUntil = new Map<string, number>();
+  private signIns = new SignInGuard(() => this.store);
+  private changes = new ChangeGuard(() => this.store, () => this.identities);
+  /** Sign-ins to one account go out one at a time, so the guard sees each answer before the next is sent. */
+  private signInQueue = new Map<string, Promise<unknown>>();
   /** Bulk attacks in flight, so they can be stopped. */
   readonly running = new Map<number, { cancelled: boolean }>();
 
@@ -80,6 +93,7 @@ export class Engine extends EventEmitter {
     this.store = new Store(dbPath);
     this.redactor = new Redactor(this.store);
     this.nextSendAt = 0;
+    this.restUntil.clear();
     this.emit('event', { type: 'project' });
   }
 
@@ -117,6 +131,8 @@ export class Engine extends EventEmitter {
 
   /** Why a request needs the tester's approval before an agent may send it, or null. */
   get confirmChanges(): boolean { return this.store.kvGet('confirmChanges', false); }
+  /** Whether agents may change and delete records they did not create. */
+  get changeOthers(): boolean { return this.store.kvGet('changeOthers', false); }
   /** How far the agent goes on its own: every endpoint and parameter, or the main flows only. */
   get depth(): 'quick' | 'thorough' { return this.store.kvGet<'quick' | 'thorough'>('depth', 'thorough'); }
 
@@ -226,29 +242,86 @@ export class Engine extends EventEmitter {
     }
   }
 
-  /**
-   * The only path from an action to a target. Agent sends are re-checked here for mode, take over,
-   * scope, request count and rate, whatever the calling action already verified.
-   */
   /** The lead a draft was prepared for. Whoever presses send, the requests count for that lead. */
   draftLead(kind: 'tab' | 'attack', id: number): number | null {
     const made = this.store.listLog({ limit: 2000 }).find((l) => l.leadId !== null && l.outcome === 'ok' && l.detail === `${kind} ${id}`);
     return made?.leadId && this.store.getLead(made.leadId) ? made.leadId : null;
   }
 
-  async send(actor: Actor, req: { target: Target; bytes: Buffer; source: Source; reason?: string | null; identity?: string | null; timeoutMs?: number; leadId?: number | null; exchange?: () => Promise<RawResponse> }):
-    Promise<{ id: number; response: RawResponse }> {
+  /**
+   * The only path from an action to a target. Agent sends are re-checked here for mode, take over, scope,
+   * request count, rate, repeated failed sign-ins and changes to records that are not theirs, whatever the calling action already verified.
+   */
+  async send(actor: Actor, req: SendRequest): Promise<{ id: number; response: RawResponse }> {
     const parsed = parseRequest(req.bytes);
+    const attempt = signInOf(parsed);
+    const agent = actor.kind === 'agent';
+    const theirs = agent && !attempt ? this.changeHeld(req.target, req.bytes, req.identity) : null;
+    if (theirs) throw new BlockedError(theirs);
+    if (!attempt) {
+      const store = this.store;
+      const out = await this.deliver(actor, req, parsed);
+      if (agent && store === this.store) this.changes.note(req.target, parsed, out.response);
+      return out;
+    }
+    const host = `${req.target.host}:${req.target.port}`;
+    const go = async () => {
+      const held = actor.kind === 'agent' ? this.signIns.held(host, attempt) : null;
+      if (held) throw new BlockedError(held);
+      const store = this.store;
+      const out = await this.deliver(actor, req, parsed);
+      if (store === this.store) this.signIns.note(host, attempt, signInResult(parsed, attempt, out.response));
+      return out;
+    };
+    if (actor.kind !== 'agent') return go();
+    const key = `${host} ${attempt.account}`;
+    const turn = (this.signInQueue.get(key) ?? Promise.resolve()).then(go, go);
+    this.signInQueue.set(key, turn);
+    try { return await turn; } finally { if (this.signInQueue.get(key) === turn) this.signInQueue.delete(key); }
+  }
+
+  /** Why an agent may not send this change, or null: it acts on a record that is neither created in this work nor the user's own. */
+  changeHeld(target: Target, bytes: Buffer, identity?: string | null): string | null {
+    if (this.changeOthers) return null;
+    const parsed = parseRequest(bytes);
+    return this.changes.held(target, parsed, identity ?? this.identityOf(target, parsed.headers));
+  }
+
+  /**
+   * Sends a request whose answer decides something. A rate-limited answer says nothing about access, so it waits
+   * as long as the target asks and sends again, twice at most. Every send counts toward the limit.
+   */
+  async sendPatiently(actor: Actor, req: SendRequest): Promise<{ id: number; response: RawResponse }> {
+    for (let tries = 0; ; tries++) {
+      const store = this.store;
+      const out = await this.send(actor, req);
+      const wait = rateLimitWait(out.response);
+      if (wait === null || tries >= 2) return out;
+      await new Promise((r) => setTimeout(r, wait * 1000));
+      if (store !== this.store) throw new BlockedError('Another project was opened, so this was not sent again.');
+    }
+  }
+
+  /** Why an agent may not send this right now. Checked before a request waits its turn and again after. */
+  private checkAgentMaySend(url: string): TaskState {
+    const task = this.task;
+    if (task.takenOver) throw new BlockedError('The tester has taken over. No new agent requests until they hand back.');
+    if (task.mode !== 'auto' || !task.limits) throw new BlockedError('Agent requests need Auto mode with limits.');
+    if (!inScope(this.scope, url)) throw new BlockedError(`Out of scope: ${url}`);
+    if (task.used.requests >= task.limits.maxRequests) throw new BlockedError(`Request limit reached (${task.limits.maxRequests}).`);
+    return task;
+  }
+
+  private async deliver(actor: Actor, req: SendRequest, parsed: ReturnType<typeof parseRequest>): Promise<{ id: number; response: RawResponse }> {
     const url = urlOf(req.target, parsed.target);
+    const host = `${req.target.host}:${req.target.port}`;
     if (actor.kind === 'agent') {
-      const task = this.task;
-      if (task.takenOver) throw new BlockedError('The tester has taken over. No new agent requests until they hand back.');
-      if (task.mode !== 'auto' || !task.limits) throw new BlockedError('Agent requests need Auto mode with limits.');
-      if (!inScope(this.scope, url)) throw new BlockedError(`Out of scope: ${url}`);
-      if (task.used.requests >= task.limits.maxRequests) throw new BlockedError(`Request limit reached (${task.limits.maxRequests}).`);
-      await this.pace(task.limits.maxRatePerSec);
-      const fresh = this.task;
-      if (fresh.takenOver) throw new BlockedError('The tester has taken over. No new agent requests until they hand back.');
+      const store = this.store;
+      const { limits } = this.checkAgentMaySend(url);
+      for (let rest; (rest = (this.restUntil.get(host) ?? 0) - Date.now()) > 0;) await new Promise((r) => setTimeout(r, rest));
+      await this.pace(limits!.maxRatePerSec);
+      if (store !== this.store) throw new BlockedError('Another project was opened, so this was not sent.');
+      const fresh = this.checkAgentMaySend(url);
       this.store.kvSet('task', { ...fresh, used: { ...fresh.used, requests: fresh.used.requests + 1 } });
     }
     const id = this.store.insertRequest({
@@ -256,6 +329,8 @@ export class Engine extends EventEmitter {
       path: parsed.target, reqHeaders: parsed.headers, reqBody: parsed.body, rawRequest: req.bytes,
     });
     const response = req.exchange ? await req.exchange() : await sendRaw(req.target, req.bytes, { timeoutMs: req.timeoutMs });
+    const rest = rateLimitWait(response);
+    if (rest !== null) this.restUntil.set(host, Date.now() + rest * 1000);
     if (response.tlsError) this.noteCertificate(`${req.target.host}:${req.target.port}`, response.tlsError);
     this.store.setResponse(id, { status: response.status, respHeaders: response.headers, respBody: response.body, durationMs: response.durationMs, error: response.error });
     this.changed('traffic', 'task');

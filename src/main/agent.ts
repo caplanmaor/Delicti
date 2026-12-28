@@ -4,6 +4,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { safeStorage } from 'electron';
 import { callTool, INSTRUCTIONS, listTools, type Engine } from '../core/index.js';
 import { graphOf } from '../core/leads.js';
+import { skippedChecks } from '../core/coverage.js';
+import { compactClaude, compactHistory, FROM_BALROG, memoryOf, TESTER_SAYS, type HistoryMessage } from '../core/memory.js';
 
 export interface ChatItem {
   id: number;
@@ -20,7 +22,7 @@ const DEFAULT_MODEL: Record<Provider, string> = { openrouter: 'qwen/qwen3-coder'
 const MAX_STEPS = 250;
 const MAX_TOOL_TEXT = 30_000;
 /** USD per million tokens, input and output. Used for the spend limit when the provider does not report a cost. */
-const ANTHROPIC_PRICES: Record<string, [number, number]> = {
+export const ANTHROPIC_PRICES: Record<string, [number, number]> = {
   'claude-fable-5-2': [8, 40], 'claude-opus-5-6': [4, 20], 'claude-opus-5-5': [4, 20], 'claude-sonnet-5-6': [2, 10], 'claude-sonnet-5-5': [2, 10], 'claude-haiku-5-5': [0.1, 0.5],
 };
 const STYLE = 'When you mention a request, tab, finding or lead, give its id like "request 12", "tab 3", "finding 2", "lead 5" or "attack 1" so the tester can open it. Be brief. Write plain text: the chat does not render markdown. Start every message with a headline of at most ten words on a line of its own, saying what you found or did ("Orders: evidence found", not "Let me check"). The headline of your last message in a turn is shown to the tester as the conclusion so far, so make it the one-sentence answer. Name tools as the tester sees them (Bulk Sender, Request Sender, Access Tester), never by action name. When you have prepared something for the tester to send, say it is waiting in the approval card under this chat. Write for the tester, not about the machinery: never mention leadId, action or parameter names, "tagged" requests or placeholders. Do not end with a question about whether to continue; say what you did and what is left, if anything, and why.';
@@ -51,7 +53,7 @@ export class BuiltInAgent {
   /** Times this run was told to keep going because the map still had gaps. */
   private nudges = 0;
   /**
-   * On thorough depth the agent is not done while endpoints it found have never been looked at.
+   * On thorough depth the agent is not done while endpoints it found have never been looked at, or while it skipped a check the map cannot show.
    * Returns what to tell it, or null when there is nothing left, it was told enough times, or it may not send.
    */
   private unfinished(): string | null {
@@ -62,10 +64,11 @@ export class BuiltInAgent {
     const g = graphOf(e.store, e.scope);
     const untested = g.endpoints.filter((x) => !x.leadIds.length && !x.requests).map((x) => x.path);
     const idle = g.leads.filter((l) => l.kind === 'lead' && l.status === 'idea').map((l) => `lead ${l.id} (${l.title})`);
-    if (!untested.length && !idle.length) return null;
+    const skipped = skippedChecks(e);
+    if (!untested.length && !idle.length && !skipped.length) return null;
     this.nudges++;
-    this.push({ role: 'note', text: `Not finished: ${[untested.length ? `${untested.length} endpoint${untested.length === 1 ? '' : 's'} not looked at` : '', idle.length ? `${idle.length} lead${idle.length === 1 ? '' : 's'} not tested` : ''].filter(Boolean).join(', ')}. Continuing.` });
-    return `[Balrog, not the tester] Depth is thorough and the map still has gaps.${untested.length ? ` Endpoints with no lead: ${untested.slice(0, 40).join(', ')}.` : ''}${idle.length ? ` Leads with nothing sent: ${idle.slice(0, 20).join(', ')}.` : ''} Carry on without asking. Test each one (every parameter and form). Requests you already sent count once you pass them to leads_credit on the lead they served; one lead can cover many paths that behaved the same, so never add a lead per path just to close the list. Then give your final report.`;
+    this.push({ role: 'note', text: `Not finished: ${[untested.length ? `${untested.length} endpoint${untested.length === 1 ? '' : 's'} not looked at` : '', idle.length ? `${idle.length} lead${idle.length === 1 ? '' : 's'} not tested` : '', ...skipped.map((s) => s.short)].filter(Boolean).join(', ')}. Continuing.` });
+    return `${FROM_BALROG} Depth is thorough and the work is not finished.${untested.length ? ` Endpoints with no lead: ${untested.slice(0, 40).join(', ')}.` : ''}${idle.length ? ` Leads with nothing sent: ${idle.slice(0, 20).join(', ')}.` : ''}${skipped.map((s) => ` ${s.tell}`).join('')} Carry on without asking. Test each one (every parameter and form). Requests you already sent count once you pass them to leads_credit on the lead they served; one lead can cover many paths that behaved the same, so never add a lead per path just to close the list. Then give your final report.`;
   }
   private gen = 0;
   private run: Promise<void> = Promise.resolve();
@@ -78,6 +81,8 @@ export class BuiltInAgent {
     this.gen++;
     this.abort?.abort(); this.abort = null; this.pending = [];
     this.api = this.engine.store.kvGet<any[]>('chat.api', []);
+    // Earlier versions could save a conversation that starts with the result of a call that was cut off.
+    while (this.api[0]?.role === 'tool') this.api.shift();
     this.claude = this.engine.store.kvGet<Anthropic.Beta.BetaMessageParam[]>('chat.claude', []);
   }
   private prefFile() { return path.join(this.dataDir, 'agent.json'); }
@@ -170,7 +175,7 @@ export class BuiltInAgent {
       // The project was switched while this run was unwinding: nothing of it belongs in the project now open.
       if (gen !== this.gen) { this.reload(); return; }
       if (this.abort === abort) this.abort = null;
-      this.engine.store.kvSet('chat.api', this.api.slice(-80));
+      this.engine.store.kvSet('chat.api', this.api);
       this.engine.store.kvSet('chat.claude', this.claude);
       this.engine.changed('chat');
     }
@@ -223,6 +228,9 @@ export class BuiltInAgent {
     for (let step = 0; step < MAX_STEPS; step++) {
       if (!this.mayContinue()) return;
       const model = this.model();
+      const shorter = compactClaude(this.claude, () => memoryOf(this.engine));
+      // After that the start of this run is gone, so a refusal goes back to the summary instead.
+      if (shorter !== this.claude) { this.claude = shorter; mark = shorter.findIndex((m) => typeof m.content === 'string' && m.content.startsWith(FROM_BALROG)) + 1; }
       const res = await client.beta.messages.create({
         model, max_tokens: 16000,
         // A security tool's prompts can trip a safety classifier; a declined request is re-run on a fallback model.
@@ -268,7 +276,7 @@ export class BuiltInAgent {
         if (signal.aborted) results.push({ type: 'tool_result', tool_use_id: block.id, content: 'Not run: the tester stopped the agent.', is_error: true });
         else results.push({ type: 'tool_result', tool_use_id: block.id, content: await this.runTool(block.name, (block.input ?? {}) as Record<string, unknown>) });
       }
-      for (const text of this.pending.splice(0)) results.push({ type: 'text', text: this.withState(`The tester says: ${text}`) });
+      for (const text of this.pending.splice(0)) results.push({ type: 'text', text: this.withState(`${TESTER_SAYS}${text}`) });
       this.claude.push({ role: 'user', content: results });
       if (signal.aborted) return;
     }
@@ -279,10 +287,11 @@ export class BuiltInAgent {
     const tools = listTools(this.engine).map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
     for (let step = 0; step < MAX_STEPS; step++) {
       if (!this.mayContinue()) return;
+      this.api = compactHistory(this.api as HistoryMessage[], () => memoryOf(this.engine));
       const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST', signal,
         headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'x-title': 'Balrog' },
-        body: JSON.stringify({ model: this.model(), messages: [{ role: 'system', content: `${INSTRUCTIONS}\n\n${this.state()}\n${STYLE}` }, ...this.trimmed()], tools, usage: { include: true } }),
+        body: JSON.stringify({ model: this.model(), messages: [{ role: 'system', content: `${INSTRUCTIONS}\n\n${this.state()}\n${STYLE}` }, ...this.api], tools, usage: { include: true } }),
       });
       if (!res.ok) throw new Error(`OpenRouter returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
       const data = (await res.json()) as any;
@@ -299,16 +308,15 @@ export class BuiltInAgent {
       }
       const waiting = this.pending.splice(0);
       for (const text of waiting) this.api.push({ role: 'user', content: text });
-      if (signal.aborted || (!msg.tool_calls?.length && !waiting.length)) return;
+      if (signal.aborted) return;
+      if (msg.tool_calls?.length || waiting.length) continue;
+      const finish = data.choices[0].finish_reason;
+      if (finish === 'length') this.push({ role: 'note', text: 'The model ran out of room mid-reply. Say "continue" to go on.' });
+      const more = finish === 'stop' ? this.unfinished() : null;
+      if (!more) return;
+      this.api.push({ role: 'user', content: more });
     }
     this.push({ role: 'note', text: `Paused after ${MAX_STEPS} steps. Say "continue" to go on.` });
-  }
-
-  /** Keeps the conversation inside the context window without splitting a tool call from its result. */
-  private trimmed(): any[] {
-    let start = Math.max(0, this.api.length - 60);
-    while (start < this.api.length && this.api[start].role !== 'user') start++;
-    return this.api.slice(start);
   }
 }
 

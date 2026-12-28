@@ -5,6 +5,7 @@ import { looksText, parseRequest, prepareRaw, urlOf } from './httpText.js';
 import { groupResults, MARK, plan, positions } from './bulk.js';
 import { graphOf, isWithin, normalizeEndpoint, viewLeads } from './leads.js';
 import { inScope } from './scope.js';
+import { rateLimitWait } from './rawSender.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { countFiles, readFile, search, sourceName, tree, type SourceRoot } from './source.js';
@@ -165,11 +166,10 @@ export function registerMoreActions(e: Engine) {
           try {
             const { id, response } = await e.send(actor, { target: attack.target, bytes: prepareRaw(requests[idx].raw), source: 'bulk', reason: reason ?? `Bulk Sender: ${attack.title}`, leadId });
             // A rate-limited answer says nothing about the payload. Wait as long as the target asks, then send that row again.
-            const retryAfter = Number(response.headers.find(([k]) => k.toLowerCase() === 'retry-after')?.[1]);
-            if (response.status === 429 || (response.status === 503 && retryAfter > 0)) {
+            const pause = rateLimitWait(response);
+            if (pause !== null) {
               sent++;
               if (waits >= 3) { stopped = `The target is rate limiting (${response.status}). Stopped at row ${idx + 1} of ${requests.length} so no answer is missed; the rows from there on were not tested.`; break; }
-              const pause = Math.min(Math.max(retryAfter || 10, 1), 60);
               waits++; waited += pause;
               e.store.saveAttack({ ...e.store.getAttack(attack.id)!, status: 'running' });
               e.changed('bulk');
@@ -198,7 +198,7 @@ export function registerMoreActions(e: Engine) {
       }
       const results = e.store.listResults(attack.id);
       return {
-        result: { sent, planned: requests.length, stopped, ...(waits ? { rateLimited: `The target rate limited ${waits} time${waits === 1 ? '' : 's'}; waited ${waited} s in all and sent those rows again.` } : {}), groups: groupResults(results).slice(0, 20) },
+        result: { sent, planned: requests.length, stopped, ...(waits ? { rateLimited: `The target rate limited ${waits} time${waits === 1 ? '' : 's'}; waited ${Math.round(waited)} s in all and sent those rows again.` } : {}), groups: groupResults(results).slice(0, 20) },
         detail: `${sent} of ${requests.length} sent${stopped ? `, stopped: ${stopped}` : ''}`,
       };
     },
