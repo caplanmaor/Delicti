@@ -34,6 +34,22 @@ export function onEvent(l: (event: any) => void) {
   return () => { listeners.delete(l); };
 }
 
+/** True while an agent connected from outside is at work: it acted in the last few seconds. The built-in agent reports its own state. */
+export function useOutsideAgent(): boolean {
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = onEvent((e) => {
+      if (e.type !== 'badge') return;
+      setBusy(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => setBusy(false), 8000);
+    });
+    return () => { off(); clearTimeout(timer); };
+  }, []);
+  return busy;
+}
+
 /** Loads data and reloads it whenever one of the topics changes, whoever changed it. */
 export function useLive<T>(load: () => Promise<T>, topics: string[], deps: unknown[] = []): [T | undefined, () => void] {
   const [data, setData] = useState<T>();

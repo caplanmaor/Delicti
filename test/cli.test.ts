@@ -146,7 +146,10 @@ describe('the command', () => {
     expect((await cli(home, ['send', 'POST', '/login', '--json', '-'], '{"user":"bob","password":"bob-pass-2"}')).out).toMatch(/^request 2: 302/);
     await cli(home, ['user', 'alice', '--from', '1', '--marker', 'alice@notes.test']);
     await cli(home, ['user', 'bob', '--from', '2', '--marker', 'bob@notes.test']);
-    expect((await cli(home, ['send', 'GET', `${target}/api/notes/101`, '--as', 'alice'])).out).toMatch(/Bank details/);
+    const read = (await cli(home, ['send', 'GET', `${target}/api/notes/101`, '--as', 'alice'])).out;
+    expect(read).toMatch(/Bank details/);
+    expect(read).toMatch(/more headers: --full/);
+    expect(read).not.toMatch(/^date:/im);
     const test = await cli(home, ['access-test', '3', '--owner', 'alice', '--other', 'bob']);
     expect(test.out).toMatch(/CONFIRMED {2}GET[^]*Finding 1[^]*Run coverage/);
     expect((await cli(home, ['coverage'])).out).toMatch(/\/api\/notes\/\{id\}\s+FINDING/);

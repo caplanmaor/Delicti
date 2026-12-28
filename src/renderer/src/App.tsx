@@ -1,5 +1,5 @@
 import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { act, addSource, allowTargets, app, pickSource, reposIn, targetsIn, onEvent, onToast, useLive, type Nav } from './api';
+import { act, addSource, allowTargets, app, pickSource, reposIn, targetsIn, onEvent, onToast, useLive, useOutsideAgent, type Nav } from './api';
 import { AgentView } from './views/Agent';
 import { TrafficView } from './views/Traffic';
 import { SenderView } from './views/Sender';
@@ -38,6 +38,7 @@ export function App() {
   const [theme, setTheme] = useState<Theme>(() => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'));
   const [palette, setPalette] = useState(false);
   const [task] = useLive<any>(() => act('task.get'), ['task']);
+  const outside = useOutsideAgent();
   const [info] = useLive<any>(() => app('info'), ['proxy']);
   const [agentState] = useLive<any>(() => app('agent.settings'), ['chat']);
   const [project, reloadProject] = useLive<any>(() => act('project.info'), ['settings', 'scope']);
@@ -84,7 +85,8 @@ export function App() {
   );
   const mode: string = task?.mode ?? 'auto';
   const modeInfo = MODES.find((m) => m[0] === mode) ?? MODES[0];
-  const status: [string, string] = agentState?.running ? ['working', 'Working'] : takenOver ? ['waiting', 'Paused'] : waiting?.length ? ['waiting', 'Waiting for you'] : ['idle', 'Idle'];
+  const working = !!agentState?.running || (outside && !takenOver);
+  const status: [string, string] = working ? ['working', 'Working'] : takenOver ? ['waiting', 'Paused'] : waiting?.length ? ['waiting', 'Waiting for you'] : ['idle', 'Idle'];
   const title = [...MAIN, ...TOOLS, { id: 'settings', label: 'Settings' }].find((t) => t.id === nav.tool)?.label ?? 'Research';
 
   const commands: Command[] = [
@@ -144,7 +146,7 @@ export function App() {
           <div className="controls">
             <button className="kbtn" onClick={() => setPalette(true)} title="Jump to a view or run a command"><Icon name="search" size={14} /><span>Search</span><kbd>Ctrl K</kbd></button>
             <div className="agentctl tw">
-              <span className={`astatus ${status[0]}`}><span className={`adot ${status[0]}${agentState?.running ? ' pulse' : ''}`} aria-hidden="true" />{status[1]}</span>
+              <span className={`astatus ${status[0]}`}><span className={`adot ${status[0]}${working ? ' pulse' : ''}`} aria-hidden="true" />{status[1]}</span>
               <label className="amode">
                 <span className="sr">How the agent works</span>
                 <select value={mode} onChange={(e) => act('task.setMode', { mode: e.target.value }).catch(() => {})}>{MODES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>

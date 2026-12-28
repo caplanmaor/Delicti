@@ -11,11 +11,9 @@ Delicti is an open source web security proxy with an AI agent built in. You give
 
 The agent can't just claim it found something. A finding is confirmed only when a fixed check in the code sees the proof, like one user's private data showing up in another user's response, or when you confirm it yourself.
 
-![Delicti after testing a practice app](docs/research-graph.png)
+![The desktop app while an agent tests a practice app: leads appear on the graph, two are proved, and the evidence shows one user reading another user's profile](https://raw.githubusercontent.com/caplanmaor/Delicti/main/docs/demo-app.webp)
 
 You can watch it work, take over at any point with F9, or ignore the AI and use the tools by hand. It has what you'd expect from a proxy: traffic history, intercept, a request editor, payload attacks and a decoder. It also has a two-user access tester, callback addresses for catching server-side requests, and checks for AI assistants that leak data or give up their system prompt.
-
-![A confirmed finding: Dave's session returns Carol's ticket](docs/finding.png)
 
 The Coverage view shows which checks were made on each endpoint and which weren't, worked out from the requests that were sent. When something is found, Delicti looks for the same problem in the endpoints next to it.
 
@@ -29,6 +27,8 @@ You need Node 22.16 or newer, on Windows, macOS or Linux. In a terminal, with yo
 npx @caplanmaor/delicti start http://localhost:3000
 npx @caplanmaor/delicti help
 ```
+
+![The same check in the terminal: sign in as two users, then prove that one can read the other's profile](https://raw.githubusercontent.com/caplanmaor/Delicti/main/docs/demo-cli.webp)
 
 Or let a coding agent do the work. Tell Claude Code, or any agent with a terminal:
 

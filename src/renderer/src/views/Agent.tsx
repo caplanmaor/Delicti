@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { act, actionLabel, addSource, allowTargets, app, isAgent, reposIn, targetsIn, time, toast, useLive, type Nav } from '../api';
+import { act, actionLabel, addSource, allowTargets, app, isAgent, reposIn, targetsIn, time, toast, useLive, useOutsideAgent, type Nav } from '../api';
 import type { ViewProps } from '../App';
 import { Author, RefChip } from './shared';
 import { ResearchMap, countsOf, type Filter } from './Graph';
@@ -156,7 +156,9 @@ export function AgentView({ go, nav }: ViewProps) {
   };
   const openRef = (ref: any) => go(ref.kind === 'request' ? { tool: 'traffic', requestId: ref.id } : ref.kind === 'tab' ? { tool: 'sender', tabId: ref.id } : { tool: 'access', findingId: ref.id });
 
-  const state = settings?.running ? ['working', 'Working'] : task?.takenOver ? ['waiting', 'Paused'] : waiting ? ['waiting', 'Waiting for you'] : ['idle', 'Idle'];
+  const outside = useOutsideAgent();
+  const working = !!settings?.running || (outside && !task?.takenOver);
+  const state = working ? ['working', 'Working'] : task?.takenOver ? ['waiting', 'Paused'] : waiting ? ['waiting', 'Waiting for you'] : ['idle', 'Idle'];
   const TILES: [Filter, string][] = [['confirmed', 'Confirmed'], ['active', 'Open'], ['dead', 'Dead ends'], ['untested', 'Untested']];
   const who = (w: string) => (w === 'You' ? 'user' : w === 'Delicti' ? 's-untested' : 'agent');
 
@@ -165,14 +167,14 @@ export function AgentView({ go, nav }: ViewProps) {
       {shut ? (
         <section className="agent-col shut" aria-label="Agent">
           <IconButton icon="panel" label="Show the agent" onClick={() => fold(false)} />
-          <span className={`adot ${state[0]}${settings?.running ? ' pulse' : ''}`} title={`Agent: ${state[1]}`} />
+          <span className={`adot ${state[0]}${working ? ' pulse' : ''}`} title={`Agent: ${state[1]}`} />
         </section>
       ) : (
       <section className="agent-col" aria-label="Agent" style={{ width }}>
         <div className="agent-head">
           <div>
             <h2>Agent</h2>
-            <span className={`pill ${state[0]}`}><span className={`pdot ${settings?.running ? 'pulse' : ''}`} aria-hidden="true" />{state[1]}</span>
+            <span className={`pill ${state[0]}`}><span className={`pdot ${working ? 'pulse' : ''}`} aria-hidden="true" />{state[1]}</span>
           </div>
           <div>
             {settings?.running

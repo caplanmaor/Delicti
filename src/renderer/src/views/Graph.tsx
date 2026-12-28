@@ -147,7 +147,7 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
   useEffect(() => {
     const el = stage.current;
     if (!el) return;
-    const size = () => { if (auto.current) setZoom(Math.round(Math.max(0.6, Math.min(1, (el.clientWidth - 56) / W)) * 100) / 100); };
+    const size = () => { if (auto.current) setZoom(Math.floor(Math.max(0.6, Math.min(1, (el.clientWidth - 56) / W)) * 100) / 100); };
     size();
     const ro = new ResizeObserver(size);
     ro.observe(el);

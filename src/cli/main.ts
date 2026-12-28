@@ -27,7 +27,8 @@ Test
   send <method> <address or path>   send one request
       --as <user>        with a test user's session                    -H 'Name: value' (repeat)
       --json <text>, --data <text>  the body. Use - to read it from standard input or @file to read a file
-      --lead <id>, --reason <text>, --full
+      --lead <id>, --reason <text>
+      --full             every header, and a long body whole
   user <name> --from <request id> --marker <text>   make a test user from the request that signed them in.
                          A marker is something only they own, such as their email
   access-test <request ids> --owner <user> --other <user>   can one user reach what belongs to the other?
@@ -138,6 +139,15 @@ async function coverage(all: boolean) {
 
 const NEAR = 'The same problem is often repeated next to it. Run coverage and do those checks first.';
 
+/** Headers that say nothing about the app. Left out of what `send` prints, and counted, so nobody thinks they were not there. */
+const QUIET = /^(date|connection|keep-alive|transfer-encoding|content-length|permissions-policy):/i;
+function shortHead(response: string): string {
+  const end = response.indexOf('\r\n\r\n');
+  if (end < 0) return response;
+  const lines = response.slice(0, end).split('\r\n'), kept = lines.filter((l) => !QUIET.test(l)), n = lines.length - kept.length;
+  return `${kept.join('\n')}${n ? `\n(${n} more header${n === 1 ? '' : 's'}: --full)` : ''}\n\n${response.slice(end + 4)}`;
+}
+
 async function send(args: string[]) {
   const { values: v, positionals: [method, where] } = parse(args, { as: { type: 'string' }, header: { type: 'string', short: 'H', multiple: true }, json: { type: 'string' }, data: { type: 'string' }, lead: { type: 'string' }, reason: { type: 'string' }, full: { type: 'boolean' }, approval: { type: 'string' } });
   if (!method || !where) throw new UsageError('send <method> <address or path>, such as: send GET /api/me --as alice');
@@ -170,7 +180,7 @@ async function send(args: string[]) {
     return 1;
   }
   say(`request ${r.id}: ${r.status}, ${r.durationMs ?? 0} ms${r.identity ? `, as ${r.identity}` : ''}\n`);
-  const text = String(r.response ?? '');
+  const text = v.full ? String(r.response ?? '') : shortHead(String(r.response ?? ''));
   say(v.full || text.length <= 6000 ? text : `${text.slice(0, 6000)}\n[cut at 6000 of ${text.length} characters. Use --full, or: call traffic_get id=${r.id}]`);
 }
 
