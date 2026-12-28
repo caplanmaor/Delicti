@@ -109,5 +109,12 @@ describe('coverage', () => {
     const ms = performance.now() - t;
     console.log(`second pass over 20,000 requests: ${Math.round(ms)} ms`);
     expect(ms).toBeLessThan(1500);
+    // The window is not made to wait for it on every request, and is told when to ask again. An agent always gets the current state.
+    const ask = async () => (await e.dispatch(TESTER, 'leads.coverage', { all: true })).result as any;
+    expect((await ask()).againInMs).toBeUndefined();
+    const s = performance.now();
+    expect((await ask()).againInMs).toBeGreaterThan(0);
+    expect(performance.now() - s).toBeLessThan(50);
+    expect((await call('leads_coverage')).result.againInMs).toBeUndefined();
   }, 30_000);
 });

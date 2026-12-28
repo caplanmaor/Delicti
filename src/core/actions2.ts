@@ -240,14 +240,24 @@ export function registerMoreActions(e: Engine) {
     description: 'The research map by endpoint: every in-scope endpoint seen in traffic, the leads on each, and which endpoints nobody has tested.',
     run: (e) => ({ result: { ...graphOf(e.store, e.scope), links: e.store.kvGet('leads.links', []) } }),
   });
+  // The window asks again on every recorded request. On a large project that would keep the app busy, so it gets the last answer for a while:
+  // twenty times as long as working it out took. Agents always get a fresh one.
+  let shown: { store: unknown; at: number; took: number; result: object } | null = null;
   e.define({
     name: 'leads.coverage', tool: 'agent', effect: 'read', schema: z.object({ all: z.boolean().default(false).describe('Every endpoint with every check, not only what is left.') }),
     description: 'Which checks were made on which endpoint, worked out from the requests sent, and what is left to do. After a finding, `neighbours` lists where the same problem is likely next: do those first. A check that was made does not mean the endpoint is safe.',
-    run: (e, p) => {
+    run: (e, p, actor) => {
+      const started = Date.now();
+      const window = actor.kind === 'tester' && p.all;
+      const wait = window && shown?.store === e.store ? shown.at + shown.took * 20 - started : 0;
+      if (wait > 0) return { result: { ...shown!.result, againInMs: wait } };
       const c = coverageOf(e);
       const left = unfinishedWork(e);
       const open = c.rows.flatMap((r) => Object.entries(r.checks).filter(([, x]) => x.state === 'open').map(([check, x]) => ({ path: r.path, check, why: x.why })));
-      return { result: { made: c.made, total: c.total, checks: CHECKS, neighbours: c.neighbours, open: open.slice(0, 200), left: left?.short ?? [], next: left?.tell ?? null, ...(p.all ? { rows: c.rows } : {}) } };
+      const result = { made: c.made, total: c.total, checks: CHECKS, neighbours: c.neighbours, open: open.slice(0, 200), left: left?.short ?? [], next: left?.tell ?? null, ...(p.all ? { rows: c.rows } : {}) };
+      const took = Date.now() - started;
+      if (window) shown = took > 50 ? { store: e.store, at: Date.now(), took, result } : null;
+      return { result };
     },
   });
   e.define({

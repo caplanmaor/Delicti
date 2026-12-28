@@ -11,7 +11,7 @@ interface Lead {
 interface Endpoint { path: string; seen: number; requests: number; firstRequestId: number | null; leadIds: number[]; ai?: boolean }
 interface Graph { leads: Lead[]; endpoints: Endpoint[]; links: { a: number; b: number; note: string }[] }
 interface Cell { state: 'found' | 'done' | 'open' | 'na'; why: string; requestIds: number[]; findingId?: number }
-interface Coverage { made: number; total: number; checks: Record<string, string>; left: string[]; neighbours: { findingId: number; path: string; check: string }[]; rows: { path: string; checks: Record<string, Cell> }[] }
+interface Coverage { made: number; total: number; checks: Record<string, string>; left: string[]; againInMs?: number; neighbours: { findingId: number; path: string; check: string }[]; rows: { path: string; checks: Record<string, Cell> }[] }
 /** Icon and words for a check. The words carry it, so nothing depends on colour. */
 const CELL = { found: { icon: 's-review', label: 'Finding' }, done: { icon: 's-confirmed', label: 'Checked' }, open: { icon: 's-untested', label: 'Not checked' }, na: { icon: '', label: '\u2013' } } as const;
 type Sel = { lead: number } | { endpoint: string } | null;
@@ -63,7 +63,8 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
   const [scope] = useLive<any>(() => act('scope.get'), ['scope', 'settings']);
   const [findings] = useLive<any[]>(() => act('findings.list'), ['findings']);
   const [view, setView] = useState<'graph' | 'list' | 'coverage'>('graph');
-  const [cover] = useLive<Coverage>(() => act('leads.coverage', { all: true }), ['leads', 'traffic', 'findings', 'scope']);
+  const [cover, coverAgain] = useLive<Coverage>(() => act('leads.coverage', { all: true }), ['leads', 'traffic', 'findings', 'scope']);
+  useEffect(() => { if (!cover?.againInMs) return; const t = setTimeout(coverAgain, cover.againInMs); return () => clearTimeout(t); }, [cover]);
   const [zoom, setZoom] = useState(1);
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const stage = useRef<HTMLDivElement>(null);
