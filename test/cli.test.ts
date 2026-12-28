@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Engine } from '../src/core/engine.js';
 import { takeLock } from '../src/core/lock.js';
+import { INSTRUCTIONS, listTools } from '../src/core/mcp.js';
 import { startDaemon } from '../src/cli/daemon.js';
 import { run } from '../src/cli/run.js';
 import { Approvals, checkCiCode, ciCode, parseTarget } from '../src/cli/targets.js';
@@ -61,6 +63,20 @@ describe('which targets may be tested', () => {
     expect(() => checkCiCode(code, t, Date.now() + 31 * 86_400_000)).toThrow(/ran out/);
     const forged = Buffer.from(JSON.stringify({ url: 'https://example.com', until: Date.now() * 2 })).toString('base64url');
     expect(() => checkCiCode(code.replace(/\.[^.]+\./, `.${forged}.`), parseTarget('https://example.com'))).toThrow(/not a valid/);
+  });
+});
+
+describe('the instructions agents get', () => {
+  // A stray backtick once ended the text a third of the way in, and TypeScript read the rest as a type.
+  it('are whole, and name only tools that exist', async () => {
+    const text = INSTRUCTIONS as string;
+    for (const part of ['Signing in:', 'Reflected input:', 'AI features:', 'Hidden endpoints:', 'Only proof creates', 'Coverage: leads_coverage']) expect(text).toContain(part);
+    expect(text.endsWith('it was seen with.')).toBe(true);
+    const e = new Engine(path.join(tmp, 'tools.db'));
+    const tools = new Set(listTools(e).map((t) => t.name));
+    e.close();
+    const named = [...new Set([...text.matchAll(/\b(?:access|bulk|callbacks|decoder|findings|leads|sender|source|task|traffic|websocket)_[a-zA-Z]+/g)].map((m) => m[0]))];
+    expect(named.filter((t) => !tools.has(t))).toEqual([]);
   });
 });
 
