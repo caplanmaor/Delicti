@@ -1,0 +1,32 @@
+name: Retry when no machine was free
+# GitHub gives up on a job after about 15 minutes without a free machine, which happens with Macs.
+# This starts such a job again. A run in which anything really failed is left alone.
+on:
+  workflow_run:
+    workflows: [Test, Test on Apple silicon, Release]
+    types: [completed]
+permissions:
+  actions: write
+  checks: read
+jobs:
+  retry:
+    # About ten hours of trying.
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 40
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - run: |
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id')
+          test -n "$jobs" || { echo "Nothing to retry."; exit 0; }
+          for job in $jobs; do
+            if ! gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q 'not acquired by Runner'; then
+              echo "Job $job did not fail for lack of a machine, so this run is left alone."
+              exit 0
+            fi
+          done
+          gh run rerun "$RUN" --repo "$REPO" --failed

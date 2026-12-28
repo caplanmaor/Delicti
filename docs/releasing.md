@@ -9,7 +9,7 @@ git push --follow-tags
 
 Use `minor` instead of `patch` for new features or changes that break something. `npm version` runs no tests itself. It changes the version, commits it and makes the tag.
 
-The tag starts the [Release](../.github/workflows/release.yml) workflow. It runs every test on Windows and Linux, and publishes to npm only if they all pass. macOS is tested [separately](../.github/workflows/mac.yml) and does not hold up a release, because GitHub often has no Mac free. A version number can never be used twice, so a mistake needs a new version.
+The tag starts the [Release](../.github/workflows/release.yml) workflow. It runs every test on Windows, macOS and Linux, and publishes to npm only if they all pass. GitHub sometimes has no Mac free and gives up after 15 minutes. The run then [starts again by itself](../.github/workflows/retry.yml), so a release can take a while. Apple silicon is tested [separately](../.github/workflows/mac.yml) and does not hold up a release. A version number can never be used twice, so a mistake needs a new version.
 
 ## How npm knows it is us
 
