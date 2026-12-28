@@ -135,6 +135,8 @@ describe('coverage', () => {
     expect(out.result.testedOnly).toMatch(/^GET signed out: \d+$/);
     expect(memoryOf(e)).toContain(`Tested only: ${out.result.testedOnly}`);
   });
+  // GitHub's shared machines are several times slower than a laptop, and vary.
+  const slack = process.env.CI ? 4 : 1;
   it('stays quick on a large project', async () => {
     e.store.db.exec('BEGIN');
     for (let i = 0; i < 20_000; i++) e.store.insertRequest({ source: 'proxy', author: 'tester', method: 'GET', target: { scheme: 'http', host: '127.0.0.1', port }, path: `/api/x${i % 300}/${i}?q=1`, reqHeaders: [], reqBody: Buffer.alloc(0), rawRequest: Buffer.alloc(0) } as any);
@@ -144,13 +146,13 @@ describe('coverage', () => {
     coverageOf(e);
     const ms = performance.now() - t;
     console.log(`second pass over 20,000 requests: ${Math.round(ms)} ms`);
-    expect(ms).toBeLessThan(1500);
+    expect(ms).toBeLessThan(1500 * slack);
     // The window is not made to wait for it on every request, and is told when to ask again. An agent always gets the current state.
     const ask = async () => (await e.dispatch(TESTER, 'leads.coverage', { all: true })).result as any;
     expect((await ask()).againInMs).toBeUndefined();
     const s = performance.now();
     expect((await ask()).againInMs).toBeGreaterThan(0);
-    expect(performance.now() - s).toBeLessThan(50);
+    expect(performance.now() - s).toBeLessThan(50 * slack);
     expect((await call('leads_coverage')).result.againInMs).toBeUndefined();
-  }, 30_000);
+  }, 30_000 * slack);
 });
