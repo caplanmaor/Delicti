@@ -6,9 +6,9 @@ A web security testing proxy that people and agents drive with the same tools. T
 
 Use the command line. It needs no window, no browser and no API key.
 
-1. Every command starts with `npx @delicti/cli`. In a clone of this repository, run `npm install` once and use `node bin/delicti.mjs` instead, with its full path when you work from another folder.
-2. `npx @delicti/cli guide`, and read all of it before you send anything. It explains how to test and what counts as proof.
-3. `npx @delicti/cli start http://localhost:<port>`. The app has to be running already.
+1. Every command starts with `npx @caplanmaor/delicti`. In a clone of this repository, run `npm install` once and use `node bin/delicti.mjs` instead, with its full path when you work from another folder.
+2. `npx @caplanmaor/delicti guide`, and read all of it before you send anything. It explains how to test and what counts as proof.
+3. `npx @caplanmaor/delicti start http://localhost:<port>`. The app has to be running already.
 4. Test. `help` lists the commands, `tools` lists everything else you can `call`.
 5. Before you finish, run `coverage` and make the checks it lists. Then `report --out <file>`, and `stop`.
 

@@ -21,13 +21,13 @@ Every finding keeps the requests that prove it. You can retest it after a fix, o
 You need Node 22.13 or newer. In a terminal, with your app running:
 
 ```sh
-npx @delicti/cli start http://localhost:3000
-npx @delicti/cli help
+npx @caplanmaor/delicti start http://localhost:3000
+npx @caplanmaor/delicti help
 ```
 
 Or let a coding agent do the work. Tell Claude Code, or any agent with a terminal:
 
-> Security test my app on localhost:3000 with Delicti. Run `npx @delicti/cli guide` first and follow it. Test accounts: alice / password1 and bob / password2.
+> Security test my app on localhost:3000 with Delicti. Run `npx @caplanmaor/delicti guide` first and follow it. Test accounts: alice / password1 and bob / password2.
 
 This needs no API key and no window. An app on your own computer can be tested straight away. For anything else, Delicti asks you to approve the address in your own terminal first. [docs/cli.md](docs/cli.md) covers that, and running a test in CI.
 
