@@ -12,7 +12,7 @@ for (const k of Object.keys(env)) if (/^npm_/i.test(k) && k.toLowerCase() !== 'n
 const npm = (args, cwd) => execFileSync('npm', args, { cwd, env, encoding: 'utf8', shell: process.platform === 'win32', stdio: ['ignore', 'pipe', 'inherit'] });
 
 npm(['run', 'build:cli'], process.cwd());
-npm(['pack', '--ignore-scripts', '--pack-destination', JSON.stringify(dir)], process.cwd());
+npm(['pack', '--ignore-scripts', '--pack-destination', process.platform === 'win32' ? JSON.stringify(dir) : dir], process.cwd());
 const app = path.join(dir, 'empty');
 fs.mkdirSync(app);
 const file = fs.readdirSync(dir).find((f) => f.endsWith('.tgz'));

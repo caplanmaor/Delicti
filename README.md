@@ -18,7 +18,7 @@ Every finding keeps the requests that prove it. You can retest it after a fix, o
 
 ## Quick start
 
-You need Node 22.13 or newer. In a terminal, with your app running:
+You need Node 22.16 or newer. In a terminal, with your app running:
 
 ```sh
 npx @caplanmaor/delicti start http://localhost:3000

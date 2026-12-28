@@ -5,8 +5,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const [major, minor] = process.versions.node.split('.').map(Number);
-if (major < 22 || (major === 22 && minor < 13)) {
-  console.error(`Delicti needs Node 22.13 or newer. This is ${process.version}.`);
+if (major < 22 || (major === 22 && minor < 16)) {
+  console.error(`Delicti needs Node 22.16 or newer. This is ${process.version}.`);
   process.exit(1);
 }
 const built = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'out', 'cli', 'main.js');
