@@ -59,7 +59,7 @@ export function FindingsView({ nav, go }: ViewProps) {
                   <td><Severity s={severityOf(f)} /></td>
                   <td><Verdict v={statusOf(f)} /></td>
                   <td className="mono muted">{f.id}</td>
-                  <td className="wrap"><b className="ftitle">{f.title}</b></td>
+                  <td className="wrap"><b className="ftitle clamp2" title={f.title}>{f.title}</b></td>
                   <td className="muted">{KIND[f.kind] ?? f.kind}</td>
                   <td className="mono muted">{time(f.ts).slice(0, 5)}</td>
                 </tr>
@@ -95,7 +95,7 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
   const tabs: [Tab, string, number?][] = [['overview', 'Overview'], ['evidence', 'Evidence', requests.length], ['raw', 'Raw traffic'], ['notes', 'Notes', notes ? 1 : undefined]];
   const colHead = (r: any, i: number) => (
     <div className="ev-head">
-      <span className="ev-who">{labels[i] ?? `Request ${r.id}`}</span>
+      <span className="ev-who" title={labels[i]}>{labels[i] ?? `Request ${r.id}`}</span>
       <Status code={r.status} error={r.error} />
       <span className="grow" />
       <button className="btn ghost small" title="Copy this request as a curl command. It holds the real session." onClick={() => copyCurl(r.id)}><Icon name="copy" size={13} />curl</button>
@@ -122,7 +122,7 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
               <span className="chip id">#{id}</span>
               {f.leadId && <RefChip kind="lead" label={`Lead ${f.leadId}`} onClick={() => go({ tool: 'agent', leadId: f.leadId })} />}
             </div>
-            {first && <div className="fendpoint"><span className="method">{first.method}</span><code title={first.path}>{first.path}</code>{first.host && <span className="muted">{hostOf(first)}</span>}</div>}
+            {first && <div className="fendpoint"><span className="method">{first.method}</span><code title={first.path}>{first.path}</code>{first.host && <span className="muted ellipsis" title={hostOf(first)}>{hostOf(first)}</span>}</div>}
           </div>
           <div className="fhead-actions">
             {f.kind !== 'by-hand' && <button className="btn" disabled={busy} onClick={retest} title="Send the same requests again and check whether the proof is still there, for example after a fix"><Icon name="retest" size={14} className={busy ? 'spin' : ''} />{busy ? 'Retesting' : 'Retest'}</button>}
@@ -154,9 +154,9 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
               <div className="cmp">
                 {requests.map((r, i) => (
                   <button key={r.id} className="cmp-row" onClick={() => { setWhich(i); setTab('evidence'); }}>
-                    <span className="cmp-who">{labels[i] ?? `Request ${r.id}`}</span>
+                    <span className="cmp-who" title={labels[i]}>{labels[i] ?? `Request ${r.id}`}</span>
                     <Status code={r.status} error={r.error} />
-                    <code className="grow ellipsis">{r.method} {r.path}</code>
+                    <code className="grow ellipsis" title={`${r.method} ${r.path}`}>{r.method} {r.path}</code>
                     <span className="mono muted">req {r.id}</span>
                     <Icon name="right" size={14} />
                   </button>
@@ -193,7 +193,7 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
         requests.length ? (
           <div className="raw">
             <div className="segmented" role="group" aria-label="Which request">
-              {requests.map((r, i) => <button key={r.id} className={which === i ? 'on' : ''} aria-pressed={which === i} onClick={() => setWhich(i)}>{labels[i] ?? `Request ${r.id}`}</button>)}
+              {requests.map((r, i) => <button key={r.id} className={which === i ? 'on' : ''} aria-pressed={which === i} title={labels[i]} onClick={() => setWhich(i)}>{labels[i] ?? `Request ${r.id}`}</button>)}
             </div>
             {(() => { const r = requests[Math.min(which, requests.length - 1)]; return (
               <div className="raw-cols" key={r.id}>

@@ -50,10 +50,10 @@ export function ProjectMenu({ proxyDown, agentRunning, onScope }: { proxyDown: b
 
   return (
     <div className="menu-wrap" ref={ref}>
-      <button className="target tab" aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(!open)} title="Projects. One is open at a time.">
+      <button className="target tab" aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(!open)} title={`${current ? [projectTitle(current), current.name && current.target].filter(Boolean).join('\n') : 'Projects'}\nOne project is open at a time.`}>
         {proxyDown && <span className="dot" title="The proxy is stopped" />}
         <b>{current ? projectTitle(current) : 'Project'}</b>
-        {current?.name && current.target && <span className="mono">{current.target}</span>}
+        {current?.name && current.name.length <= 36 && current.target && <span className="mono">{current.target}</span>}
         <span aria-hidden>▾</span>
       </button>
       {open && (
@@ -73,7 +73,7 @@ export function ProjectMenu({ proxyDown, agentRunning, onScope }: { proxyDown: b
                   </>
                 ) : (
                   <>
-                    <button className="pmain" role="menuitem" disabled={busy} onClick={() => (p.current ? setOpen(false) : switchTo(p.id))}>
+                    <button className="pmain" role="menuitem" title={[projectTitle(p), p.name && p.target].filter(Boolean).join('\n')} disabled={busy} onClick={() => (p.current ? setOpen(false) : switchTo(p.id))}>
                       <b>{projectTitle(p)}</b>
                       <span className="psub">{p.current ? 'Open now' : ago(p.lastOpened)}{p.name && p.target ? ` \u00b7 ${p.target}` : ''}</span>
                     </button>

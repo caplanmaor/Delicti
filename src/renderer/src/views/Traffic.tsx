@@ -24,7 +24,7 @@ export function TrafficView({ nav, go }: ViewProps) {
 
   return (
     <div className="stack">
-      <div className="toolbar">
+      <div className="toolbar wrap">
         <input className="grow" placeholder="Search URLs, headers and bodies" value={search} onChange={(e) => setSearch(e.target.value)} />
         <select value={author} onChange={(e) => setAuthor(e.target.value)} title="Who made the request">
           <option value="">Anyone</option><option value="tester">You</option><option value="agent">Agents</option>
@@ -41,16 +41,16 @@ export function TrafficView({ nav, go }: ViewProps) {
       {showRules && <Rules />}
       {intercept?.queue.map((q: any) => <Held key={q.id} q={q} />)}
       <div className="split grow">
-        <div className="table-wrap grow">
-          <table className="grid">
-            <thead><tr><th>#</th><th>Time</th><th>By</th><th>User</th><th>Method</th><th>Host</th><th>Path</th><th>Status</th><th>Size</th><th>ms</th></tr></thead>
+        <div className="table-wrap grow sized">
+          <table className={detail ? 'grid traffic tight' : 'grid traffic'}>
+            <thead><tr><th>#</th><th className="opt">Time</th><th className="opt">By</th><th className="opt">User</th><th>Method</th><th className="host">Host</th><th>Path</th><th>Status</th><th className="opt">Size</th><th className="opt">ms</th></tr></thead>
             <tbody>
               {rows?.map((r) => (
                 <tr key={r.id} className={r.id === selected ? 'sel' : ''} onClick={() => setSelected(r.id)}>
-                  <td className="muted">{r.id}</td><td className="muted">{time(r.ts)}</td>
-                  <td><Author author={r.author} reason={r.reason} /></td><td className="muted">{r.identity ?? ''}</td>
-                  <td>{r.method}</td><td>{hostOf(r)}</td><td className="path" title={r.path}>{r.path}</td>
-                  <td><Status code={r.status} error={r.error} /></td><td className="muted">{r.respLength ?? ''}</td><td className="muted">{r.durationMs ?? ''}</td>
+                  <td className="muted">{r.id}</td><td className="muted opt">{time(r.ts)}</td>
+                  <td className="opt"><Author author={r.author} reason={r.reason} /></td><td className="muted opt cut" title={r.identity ?? undefined}>{r.identity ?? ''}</td>
+                  <td>{r.method}</td><td className="cut host" title={hostOf(r)}>{hostOf(r)}</td><td className="path" title={r.path}>{r.path}</td>
+                  <td><Status code={r.status} error={r.error} /></td><td className="muted opt">{r.respLength ?? ''}</td><td className="muted opt">{r.durationMs ?? ''}</td>
                 </tr>
               ))}
             </tbody>
@@ -59,13 +59,13 @@ export function TrafficView({ nav, go }: ViewProps) {
         </div>
         {detail && (
           <div className="detail">
-            <div className="toolbar">
-              <span className="mono grow ellipsis">{detail.method} {detail.url}</span>
-              {detail.reason && <span className="muted small">Reason: {detail.reason}</span>}
+            <div className="toolbar wrap">
+              <span className="mono grow ellipsis" title={detail.url}>{detail.method} {detail.url}</span>
               <button className="btn small" onClick={toSender}>Open in Request Sender</button>
               <button className="btn small" onClick={() => act('bulk.save', { fromRequestId: selected, title: `${detail.method} ${detail.path.split('?')[0].slice(0, 30)}` }).then((a) => go({ tool: 'bulk', tabId: a.id })).catch(() => {})}>Open in Bulk Sender</button>
               <button className="btn small ghost" onClick={() => setSelected(null)}>Close</button>
             </div>
+            {detail.reason && <div className="muted small clamp2" title={detail.reason}>Reason: {detail.reason}</div>}
             <div className="split grow">
               <Pane className="grow" title="Request"><HttpText text={detail.request} /></Pane>
               <Pane className="grow" title="Response" actions={detail.reply ? (
@@ -89,7 +89,7 @@ function Held({ q }: { q: any }) {
   return (
     <div className="held">
       <div className="toolbar">
-        <strong>Held</strong><span className="mono grow ellipsis">{q.method} {q.url}</span>{q.identity && <span className="chip tester">{q.identity}</span>}
+        <strong>Held</strong><span className="mono grow ellipsis" title={q.url}>{q.method} {q.url}</span>{q.identity && <span className="chip tester">{q.identity}</span>}
         <button className="btn primary small" onClick={() => resolve('forward')}>Forward</button>
         <button className="btn danger small" onClick={() => resolve('drop')}>Drop</button>
       </div>
@@ -111,7 +111,7 @@ function Rules() {
           {rules?.map((r) => (
             <tr key={r.id}>
               <td><input type="checkbox" checked={r.enabled} onChange={() => act('rules.save', { ...r, enabled: !r.enabled }).catch(() => {})} /></td>
-              <td>{r.on}</td><td className="mono">{r.match}</td><td className="mono">{r.replace}</td><td><Author author={r.author} /></td>
+              <td>{r.on}</td><td className="mono wrap">{r.match}</td><td className="mono wrap">{r.replace}</td><td><Author author={r.author} /></td>
               <td><button className="btn small ghost" onClick={() => act('rules.remove', { id: r.id }).catch(() => {})}>Remove</button></td>
             </tr>
           ))}

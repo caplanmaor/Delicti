@@ -24,9 +24,9 @@ export function BulkView({ nav, go }: ViewProps) {
     <div className="stack">
       <div className="subtabs">
         {attacks?.map((a) => (
-          <button key={a.id} className={a.id === active ? 'subtab active' : 'subtab'} onClick={() => setActive(a.id)}>
+          <button key={a.id} className={a.id === active ? 'subtab active' : 'subtab'} title={a.title} onClick={() => setActive(a.id)}>
             {isAgent(a.author) && <span className="spark" title={`Drafted by ${a.author.slice(6)}`} />}
-            {a.title}{a.status === 'running' ? ` (${a.done}/${a.total})` : ''}
+            <span className="ellipsis">{a.title}{a.status === 'running' ? ` (${a.done}/${a.total})` : ''}</span>
             <span className="x" onClick={(e) => { e.stopPropagation(); act('bulk.remove', { id: a.id }).catch(() => {}); }}>x</span>
           </button>
         ))}
@@ -80,8 +80,8 @@ function Attack({ attack, go }: { attack: any; go: ViewProps['go'] }) {
 
   return (
     <div className="stack grow">
-      <div className="toolbar">
-        <input value={title} onChange={(e) => setTitle(e.target.value)} onBlur={() => save().catch(() => {})} disabled={running} />
+      <div className="toolbar wrap">
+        <input className="btitle" title={title} value={title} onChange={(e) => setTitle(e.target.value)} onBlur={() => save().catch(() => {})} disabled={running} />
         <select value={target.scheme} disabled={running} onChange={(e) => setTarget({ ...target, scheme: e.target.value, port: e.target.value === 'https' ? 443 : 80 })}><option>https</option><option>http</option></select>
         <input className="grow mono" value={target.host} disabled={running} onChange={(e) => setTarget({ ...target, host: e.target.value })} />
         <input className="mono port" type="number" value={target.port} disabled={running} onChange={(e) => setTarget({ ...target, port: Number(e.target.value) })} />
@@ -106,13 +106,13 @@ function Attack({ attack, go }: { attack: any; go: ViewProps['go'] }) {
           <div className="split payloads">
             {Array.from({ length: lists }, (_, i) => (
               <label key={i} className="grow">
-                <span>{lists === 1 ? 'Payloads' : `Position ${i + 1}: ${positions[i] ?? ''}`} ({lines(sets[i] ?? '').length}) <a className="ref" onClick={() => numbers(i)}>0 to 99</a></span>
+                <span title={lists === 1 ? undefined : positions[i]}>{lists === 1 ? 'Payloads' : `Position ${i + 1}: ${positions[i] ?? ''}`} ({lines(sets[i] ?? '').length}) <a className="ref" onClick={() => numbers(i)}>0 to 99</a></span>
                 <textarea className="mono" rows={6} spellCheck={false} disabled={running} value={sets[i] ?? ''} placeholder="One payload per line"
                   onChange={(e) => { const next = [...sets]; next[i] = e.target.value; setSets(next); }} onBlur={() => save().catch(() => {})} />
               </label>
             ))}
             <label className="grow">
-              <span>Match rules: regular expressions counted in each response</span>
+              <span title="Regular expressions counted in each response">Match rules (regular expressions)</span>
               <textarea className="mono" rows={6} spellCheck={false} disabled={running} value={match} placeholder={'welcome\nerror|exception'} onChange={(e) => setMatch(e.target.value)} onBlur={() => save().catch(() => {})} />
             </label>
           </div>
@@ -125,7 +125,7 @@ function Attack({ attack, go }: { attack: any; go: ViewProps['go'] }) {
           {!results?.rows.length && <div className="empty">Mark a position, add payloads and start. Scope and the task limits apply to agents; this attack runs at the rate set here.</div>}
           {view === 'groups' && !!results?.rows.length && (
             <table className="grid">
-              <thead><tr><th>Count</th><th>Status</th><th>Length</th>{attack.match.map((m: string) => <th key={m} className="mono">{m}</th>)}<th>Example payloads</th></tr></thead>
+              <thead><tr><th>Count</th><th>Status</th><th>Length</th>{attack.match.map((m: string) => <th key={m} className="mono cut" title={m}>{m}</th>)}<th>Example payloads</th></tr></thead>
               <tbody>
                 {results.groups.map((g: any, i: number) => (
                   <tr key={i} className={`click ${g.count === 1 || i === 0 && results.groups.length > 1 ? 'odd-one' : ''}`} onClick={() => { const r = results.rows.find((x: any) => x.idx === g.firstIdx); if (r?.requestId) go({ tool: 'traffic', requestId: r.requestId }); }}>
@@ -139,11 +139,11 @@ function Attack({ attack, go }: { attack: any; go: ViewProps['go'] }) {
           )}
           {view === 'rows' && !!results?.rows.length && (
             <table className="grid">
-              <thead><tr><th>#</th><th>Payload</th><th>Status</th><th>Length</th><th>ms</th>{attack.match.map((m: string) => <th key={m} className="mono">{m}</th>)}</tr></thead>
+              <thead><tr><th>#</th><th>Payload</th><th>Status</th><th>Length</th><th>ms</th>{attack.match.map((m: string) => <th key={m} className="mono cut" title={m}>{m}</th>)}</tr></thead>
               <tbody>
                 {results.rows.map((r: any) => (
                   <tr key={r.idx} className="click" onClick={() => r.requestId && go({ tool: 'traffic', requestId: r.requestId })}>
-                    <td className="muted">{r.idx + 1}</td><td className="mono path">{r.payloads.join(' / ')}</td><td><Status code={r.status} error={r.error} /></td>
+                    <td className="muted">{r.idx + 1}</td><td className="mono path" title={r.payloads.join(' / ')}>{r.payloads.join(' / ')}</td><td><Status code={r.status} error={r.error} /></td>
                     <td>{r.length}</td><td className="muted">{r.ms}</td>{r.matches.map((n: number, j: number) => <td key={j}>{n || ''}</td>)}
                   </tr>
                 ))}

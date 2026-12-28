@@ -29,9 +29,9 @@ export function SenderView({ nav }: ViewProps) {
     <div className="stack">
       <div className="subtabs">
         {tabs?.map((t) => (
-          <button key={t.id} className={t.id === active ? 'subtab active' : 'subtab'} onClick={() => setActive(t.id)} title={`tab ${t.id}`}>
+          <button key={t.id} className={t.id === active ? 'subtab active' : 'subtab'} onClick={() => setActive(t.id)} title={`${t.group ? `${t.group} / ` : ''}${tabName(t)} (tab ${t.id})`}>
             {isAgent(t.author) && <span className="spark" title={`Opened by ${t.author.slice(6)}`} />}
-            {t.group ? `${t.group} / ` : ''}{tabName(t)}
+            <span className="ellipsis">{t.group ? `${t.group} / ` : ''}{tabName(t)}</span>
             <span className="x" onClick={(e) => { e.stopPropagation(); act('sender.closeTab', { id: t.id }).catch(() => {}); }}>x</span>
           </button>
         ))}
@@ -66,7 +66,7 @@ function Editor({ tab }: { tab: any }) {
 
   return (
     <div className="stack grow">
-      <div className="toolbar">
+      <div className="toolbar wrap">
         <select value={target.scheme} onChange={(e) => setT({ scheme: e.target.value, port: e.target.value === 'https' ? 443 : 80 })}><option>https</option><option>http</option></select>
         <input className="grow mono" value={target.host} onChange={(e) => setT({ host: e.target.value })} onBlur={save} placeholder="host" />
         <input className="mono port" type="number" value={target.port} onChange={(e) => setT({ port: Number(e.target.value) })} onBlur={save} />

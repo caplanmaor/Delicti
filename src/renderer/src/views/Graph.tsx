@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { act, isAgent, useLive, type Nav } from '../api';
-import { Severity, Status, Verdict, severityOf } from './shared';
+import { Address, Severity, Status, Verdict, severityOf } from './shared';
 import { exportReport } from './Findings';
 import { Icon, IconButton } from '../icons';
 
@@ -238,7 +238,7 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
                   </svg>
                   <div className="gn root" style={{ left: 0, top: layout.rootY, width: ROOT.w, height: ROOT.h }}>
                     <Icon name="globe" size={16} />
-                    <span className="gtx"><span className="t1">{hostLabel}</span><span className="t2">{g!.endpoints.length} endpoint{g!.endpoints.length === 1 ? '' : 's'} · {leads.length} lead{leads.length === 1 ? '' : 's'}</span></span>
+                    <span className="gtx"><span className="t1" title={hostLabel}>{hostLabel}</span><span className="t2">{g!.endpoints.length} endpoint{g!.endpoints.length === 1 ? '' : 's'} · {leads.length} lead{leads.length === 1 ? '' : 's'}</span></span>
                   </div>
                   {layout.rows.map((r) => {
                     const b = r.b, e = b.endpoint;
@@ -247,7 +247,7 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
                     const click = () => (b.more ? (setView('list'), setFilter(filter === 'all' ? 'untested' : filter)) : e ? select({ endpoint: e.path }) : b.leads[0] && select({ lead: b.leads[0].id }));
                     return [
                       <button key={b.key} className={cls} style={{ left: B.x, top: r.y, width: B.w, height: B.h }} onClick={click}>
-                        <span className="gtx"><span className={b.code ? 't1 code' : 't1'}>{b.title}</span><span className="t2">{b.sub}</span></span>
+                        <span className="gtx"><span className={b.code ? 't1 code' : 't1'} title={b.title}>{b.title}</span><span className="t2" title={b.sub}>{b.sub}</span></span>
                         {e && <span className="tip"><b>Endpoint</b>{e.firstRequestId ? `First seen in req ${e.firstRequestId}, recorded ${e.seen} time${e.seen === 1 ? '' : 's'}.` : 'Named by a lead; not seen in traffic yet.'}{e.leadIds.length ? '' : ' Nobody has tested it.'}<span className="dim">Click for details</span></span>}
                       </button>,
                       total > 0 && (
@@ -263,7 +263,7 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
                       return (
                         <button key={l.id} id={`lead${l.id}`} className={`gn lead st-${k.cls}${sev ? ` sev-${sev} has-sev` : ''}${selLead?.id === l.id ? ' sel' : ''}${dim(r.b.key)}`} style={{ left: L.x, top: (r.first + i) * PITCH, width: L.w, height: L.h }} onClick={() => select({ lead: l.id })}>
                           <Icon name={k.icon} size={16} className={`sicon${l.status === 'active' && l.requests ? ' pulse' : ''}`} />
-                          <span className="gtx"><span className="t1">{l.title}</span><span className="t2">{k.label}{l.requests ? ` · ${l.requests} req` : ''}</span></span>
+                          <span className="gtx"><span className="t1" title={l.title}>{l.title}</span><span className="t2">{k.label}{l.requests ? ` · ${l.requests} req` : ''}</span></span>
                           {sev && <Severity s={sev} />}
                           <span className="tip right"><b>Lead {l.id} · {k.chip}</b>{clip(l.claim ?? l.stopReason ?? (l.note || 'No notes yet.'))}<span className="dim">{l.requests} request{l.requests === 1 ? '' : 's'} · {isAgent(l.author) ? 'by the agent' : 'by you'} · click for details</span></span>
                         </button>
@@ -315,8 +315,8 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
                     const k = r.lead ? look(r.lead) : null;
                     return (
                       <tr key={r.key} className="click" onClick={() => { select(r.lead ? { lead: r.lead.id } : { endpoint: r.path! }); }}>
-                        <th scope="row">{r.path ? <code>{r.path}</code> : <span className="muted">No endpoint yet</span>}</th>
-                        <td>{r.lead ? <a className="ref">{r.lead.title}</a> : <span className="muted">{r.e?.requests ? 'Swept by another lead' : 'No lead yet'}</span>}</td>
+                        <th scope="row">{r.path ? <Address path={r.path} /> : <span className="muted">No endpoint yet</span>}</th>
+                        <td>{r.lead ? <a className="ref clamp2" title={r.lead.title}>{r.lead.title}</a> : <span className="muted">{r.e?.requests ? 'Swept by another lead' : 'No lead yet'}</span>}</td>
                         <td><span className="pill"><Icon name={k?.icon ?? 's-untested'} size={13} />{k?.chip ?? (r.e?.requests ? 'Probed, nothing claimed' : 'Not tested')}</span>{r.lead && sevOf.get(r.lead.id) && <> <Severity s={sevOf.get(r.lead.id)!} /></>}</td>
                         <td className="mono">{r.lead ? r.lead.requests : r.e?.requests ?? 0}</td>
                         <td style={{ color: r.lead && isAgent(r.lead.author) ? 'var(--agent)' : 'var(--you)' }}>{r.lead ? (isAgent(r.lead.author) ? 'Agent' : 'You') : ''}</td>
@@ -346,7 +346,7 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
                   <tbody>
                     {cover.rows.filter((r) => r.path.toLowerCase().includes(find.trim().toLowerCase())).map((r) => (
                       <tr key={r.path} className="click" onClick={() => select({ endpoint: r.path })}>
-                        <th scope="row"><code>{r.path}</code></th>
+                        <th scope="row"><Address path={r.path} /></th>
                         {Object.keys(cover.checks).map((k) => {
                           const c = r.checks[k], near = cover.neighbours.find((n) => n.path === r.path && n.check === k);
                           return (

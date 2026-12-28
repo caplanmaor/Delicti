@@ -593,3 +593,99 @@ button.gn:hover { border-color: var(--line3); z-index: 3; }
 .cov-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
 .cov-list li { display: flex; gap: 8px; align-items: baseline; }
 .cov-list svg { flex: none; transform: translateY(2px); }
+
+/* Long content: names, addresses and notes come from targets and agents, so any of them can be any length.
+   One line gets an ellipsis and a tooltip, text wraps anywhere, and rows of controls wrap instead of running off the window. */
+::-webkit-scrollbar-corner { background: transparent; }
+input, select { height: 32px; }
+input[type='checkbox'], input[type='radio'] { height: auto; flex: none; }
+.clamp2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.chip { max-width: 220px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.toast, .banner, .empty, .modal p, .callout, .idcard { overflow-wrap: anywhere; }
+
+.topbar { flex-wrap: nowrap; }
+.topbar-left { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; gap: 8px; }
+.topbar-left > :not(.menu-wrap) { flex: none; }
+.topbar-left .menu-wrap { flex: 0 1 auto; min-width: 0; margin-left: -10px; }
+.topbar .controls { flex: none; flex-wrap: nowrap; }
+.topbar .target { max-width: 100%; }
+.topbar .target > * { flex: none; }
+.topbar .target b, .topbar .target .mono { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar .target .mono { flex-shrink: 6; }
+.menu.projects { left: 0; right: auto; }
+
+.toolbar.wrap > .grow { flex: 1 1 200px; }
+.btitle { flex: 0 1 190px; }
+.pane-head { flex-wrap: wrap; }
+.pane-head h3 { flex: 1 1 110px; min-width: 0; overflow-wrap: anywhere; }
+.pane-head h3 .chip { min-width: 0; }
+.segmented button { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subtab { flex: none; max-width: 230px; }
+.payloads label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.payloads label { min-width: 0; }
+.bulk-config { overflow-y: auto; }
+.bulk-config > .pane { min-height: 170px; }
+.scrolls { overflow-y: auto; }
+.scrolls > .pane { flex: none; max-height: 340px; }
+
+.grid td.wrap { overflow-wrap: anywhere; }
+.grid td.cut { max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
+.grid th.cut { max-width: 150px; overflow: hidden; text-overflow: ellipsis; text-transform: none; }
+.grid td .chip { max-width: 170px; }
+.grid td .chip + .chip { margin-left: 4px; }
+.grid.traffic { min-width: 860px; }
+.grid.traffic td.path { width: 100%; max-width: 0; }
+.grid.traffic.tight { min-width: 420px; }
+.grid.traffic.tight .opt { display: none; }
+.grid.traffic.tight td.cut { max-width: 130px; }
+.t tbody th, .t td .ref, .t td code { overflow-wrap: anywhere; }
+.detail { container-type: inline-size; }
+@container (max-width: 540px) { .detail .split { flex-direction: column; } .detail .split > .pane { flex: 1 1 0; } }
+.cb-list { flex: 0 1 440px; min-width: 260px; }
+.tree-head > :not(.ellipsis) { flex: none; }
+.fendpoint .muted { flex: 0 4 auto; min-width: 0; }
+
+.step { min-width: 0; }
+.step .row > label.who { flex: 1 1 180px; min-width: 0; }
+.step .row > label.only { flex: 1 1 100%; min-width: 0; }
+.step select { width: 100%; text-overflow: ellipsis; }
+.idcard { flex: 0 1 auto; max-width: 100%; }
+.idcard > * { max-width: 100%; }
+.access { overflow-y: auto; }
+.access > .split { flex: 1 0 280px; }
+
+.agent-col { max-width: min(60%, calc(100% - 380px)); }
+.steplist { overflow-x: hidden; }
+.sact { max-width: 100%; overflow-wrap: anywhere; }
+.srow .stitle.open { overflow-wrap: anywhere; }
+.sdetail .body { max-width: 100%; }
+.steplist { flex: 1 1 0; min-height: 90px; }
+.agent-foot { flex: 0 1 auto; min-height: 0; }
+.agent-foot .composer { flex: none; }
+.asks { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; }
+.asks:empty { display: none; }
+.asks > * { flex: none; }
+.map-bar > div, .map-bar .filters { min-width: 0; }
+
+.modal { width: min(480px, 92vw); max-height: 92vh; overflow-y: auto; }
+.modal .btn { white-space: normal; overflow-wrap: anywhere; min-width: 0; text-align: left; padding-block: 5px; }
+@media (max-width: 1240px) { .topbar .target .mono, .kbtn kbd { display: none; } .kbtn { min-width: 0; } }
+@media (max-width: 1000px) { .kbtn span { display: none; } .kbtn { padding: 0 8px; } }
+.asks .ask .what { max-height: min(210px, 27vh); overflow-y: auto; }
+.spark { flex: none; }
+.srow .who { flex: 0 1 auto; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-bar > div, .map-bar .filters { max-width: 100%; }
+.held { max-height: 45vh; overflow: auto; }
+.pane-actions { min-width: 0; max-width: 100%; }
+.pane-actions > .btn.primary { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.access .grid td.path { max-width: 210px; } .access .grid td.cut { max-width: 150px; }
+.cov-cell { white-space: nowrap; }
+.cb-list { min-width: 0; } .cb-list + .pane { min-width: 240px; } .cb-list .chip { max-width: 150px; }
+.bulk-config .row label:not(.grow) input { width: 130px; }
+.sized { container-type: inline-size; }
+@container (max-width: 430px) { .grid.traffic.tight { min-width: 0; } .grid.traffic.tight .host { display: none; } }
+@media (max-width: 1000px) { .topbar-left .crumb-sep, .topbar-left .crumb-here, .topbar-left .chip { display: none; } }
+.cov-left { flex-wrap: wrap; } .cov-left > span { flex: 1 1 240px; overflow-wrap: anywhere; }
+.tile { padding-inline: 8px; }
+@media (max-width: 1100px) { .tile { padding-inline: 6px; } .tile .tl { font-size: 11px; letter-spacing: -.01em; } }
+@media (max-height: 720px) { .sofar-line { display: none; } .asks .ask { padding: 9px 12px; gap: 6px; } .asks .ask .what { max-height: 76px; } .composer textarea { min-height: 36px; } }

@@ -19,14 +19,14 @@ export function SiteMapView({ go }: ViewProps) {
         return (
           <div key={origin} className="tree">
             <div className="tree-head" onClick={() => setOpen({ ...open, [origin]: !open[origin] })}>
-              <span className="caret">{open[origin] ? '\u25be' : '\u25b8'}</span> <strong>{origin}</strong>
+              <span className="caret">{open[origin] ? '\u25be' : '\u25b8'}</span> <strong className="ellipsis" title={origin}>{origin}</strong>
               <span className="muted small"> {paths.length} paths, {paths.reduce((n, p) => n + p.count, 0)} requests</span>
               {paths[0].certificate && <span className="chip warn" title={`The server's certificate is not trusted (${paths[0].certificate}). Requests are still sent.`}>certificate not trusted</span>}
               {paths.some((p) => p.inScope) ? <span className="chip ok">in scope</span> : <button className="btn small" onClick={(e) => { e.stopPropagation(); addScope(host, paths[0].port); }}>Add to scope</button>}
             </div>
             {open[origin] && paths.map((p) => (
               <div key={p.path} className="tree-row" onClick={() => go({ tool: 'traffic' })}>
-                <span className="mono grow">{p.path}</span><span className="muted small">{String(p.methods).split(',').join(' ')}</span><span className="muted small mono">{String(p.statuses ?? '').split(',').join(' ')}</span><span className="muted small">{p.count} request{p.count === 1 ? '' : 's'}</span>
+                <span className="mono grow" title={p.path}>{p.path}</span><span className="muted small">{String(p.methods).split(',').join(' ')}</span><span className="muted small mono">{String(p.statuses ?? '').split(',').join(' ')}</span><span className="muted small">{p.count} request{p.count === 1 ? '' : 's'}</span>
               </div>
             ))}
           </div>
@@ -72,7 +72,7 @@ export function CallbacksView({ go }: ViewProps) {
               <tbody>{callbacks.map((c) => (
                 <tr key={c.token} className={`click ${only === c.token ? 'sel' : ''}`} title="Show only what contacted this address" onClick={() => setOnly(only === c.token ? null : c.token)}>
                   <th scope="row">
-                    <div>{c.note || <span className="muted">No note</span>}</div>
+                    <div className="clamp2" title={c.note}>{c.note || <span className="muted">No note</span>}</div>
                     <div className="muted small"><code>/c/{c.token}</code> · {time(c.ts)}{c.serve ? ' · answers with your text' : ''}</div>
                     <div className="muted small"><Author author={c.author} />{c.sentIn?.length > 0 && <> Sent in {c.sentIn.slice(0, 4).map((id: number, i: number) => <span key={id}>{i ? ', ' : ''}<a onClick={(e) => { e.stopPropagation(); go({ tool: 'traffic', requestId: id }); }}>request {id}</a></span>)}{c.sentIn.length > 4 ? ' and more' : ''}</>}</div>
                   </th>
@@ -86,14 +86,14 @@ export function CallbacksView({ go }: ViewProps) {
             </table>
           )}
         </Pane>
-        <Pane title={only ? `Contacts for ${noteOf[only] || `/c/${only}`} (${hits.length})` : `Contacts (${hits.length})`} className="grow" actions={only ? <button className="btn small ghost" onClick={() => setOnly(null)}>Show all</button> : undefined}>
+        <Pane title={only ? `Contacts for ${noteOf[only]?.length > 60 ? `${noteOf[only].slice(0, 59)}\u2026` : noteOf[only] || `/c/${only}`} (${hits.length})` : `Contacts (${hits.length})`} className="grow" actions={only ? <button className="btn small ghost" onClick={() => setOnly(null)}>Show all</button> : undefined}>
           {!hits.length ? <div className="muted pad">{only ? 'Nothing has contacted this address yet.' : 'Nothing has contacted a callback address yet.'}</div> : (
             <table className="t">
               <thead><tr><th>Time</th>{!only && <th>Address</th>}<th>Request</th><th>From</th></tr></thead>
               <tbody>{hits.map((h) => (
                 <tr key={h.id} className="click" title={open === h.id ? 'Hide the details' : 'Show headers and body'} onClick={() => setOpen(open === h.id ? null : h.id)}>
                   <td className="mono muted">{time(h.ts)}</td>
-                  {!only && <td>{noteOf[h.token] || <code>{h.token}</code>}</td>}
+                  {!only && <td style={{ width: '30%' }}><div className="clamp2" title={noteOf[h.token]}>{noteOf[h.token] || <code>{h.token}</code>}</div></td>}
                   <td style={{ overflowWrap: 'anywhere' }}>
                     <code>{h.method} {open === h.id || h.path.length <= 160 ? h.path : `${h.path.slice(0, 160)}…`}</code>
                     {open !== h.id && h.body && <span className="muted small"> · {h.body.length.toLocaleString()} characters of body</span>}
@@ -117,7 +117,7 @@ export function DecoderView(_p: ViewProps) {
   const apply = (op: string) => act('decoder.transform', { input: current, ops: [op] }).then((r) => setSteps([...steps, { op, output: r.output }])).catch(() => {});
   const peel = () => act('decoder.peel', { input }).then((layers) => setSteps(layers)).catch(() => {});
   return (
-    <div className="stack">
+    <div className="stack scrolls">
       <div className="toolbar wrap">
         {OPS.map((op) => <button key={op} className="btn small" onClick={() => apply(op)}>{op}</button>)}
         <button className="btn small primary" onClick={peel} title="Detect and remove nested encodings one layer at a time">Peel layers</button>
@@ -137,7 +137,7 @@ export function CompareView(_p: ViewProps) {
   const run = () => act('compare.diff', ids.a && ids.b ? { requestA: Number(ids.a), requestB: Number(ids.b) } : { a, b }).then(setDiff).catch(() => {});
   return (
     <div className="stack">
-      <div className="toolbar">
+      <div className="toolbar wrap">
         <span className="muted">Compare two responses by request number</span>
         <input className="port" placeholder="#" value={ids.a} onChange={(e) => setIds({ ...ids, a: e.target.value })} />
         <input className="port" placeholder="#" value={ids.b} onChange={(e) => setIds({ ...ids, b: e.target.value })} />

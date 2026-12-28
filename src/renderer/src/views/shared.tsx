@@ -1,11 +1,17 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { isAgent, toast } from '../api';
 import { Icon, IconButton } from '../icons';
 
 export function Author({ author, reason }: { author: string; reason?: string | null }) {
   const agent = isAgent(author);
-  return <span className={agent ? 'chip agent' : 'chip tester'} title={reason ?? undefined}>{agent ? author.slice(6) : 'you'}</span>;
+  return <span className={agent ? 'chip agent' : 'chip tester'} title={[agent && author.length > 26 ? author.slice(6) : '', reason ?? ''].filter(Boolean).join(': ') || undefined}>{agent ? author.slice(6) : 'you'}</span>;
 }
+
+/** A test user is often an email address. This is enough of it for a button; the full name goes in a tooltip. */
+export const shortName = (n: string) => { const s = n.length > 20 ? n.split('@')[0] : n; return s.length > 20 ? `${s.slice(0, 19)}\u2026` : s; };
+
+/** An address that wraps after a slash rather than in the middle of a word. */
+export const Address = ({ path }: { path: string }) => <code>{path.split(/(?<=\/)/).map((p, i) => <Fragment key={i}>{p}<wbr /></Fragment>)}</code>;
 
 export function Status({ code, error }: { code: number | null; error?: string | null }) {
   if (code === null) return <span className="status err" title={error ?? ''}>{error ? 'failed' : '...'}</span>;

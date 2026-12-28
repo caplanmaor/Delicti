@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { act, addSource, allowTargets, app, pickSource, reposIn, targetsIn, onEvent, onToast, useLive, type Nav } from './api';
 import { AgentView } from './views/Agent';
 import { TrafficView } from './views/Traffic';
@@ -162,7 +162,7 @@ export function App() {
           </div>
         </header>
         {takenOver && <div className="banner"><Icon name="hand" size={14} />You have taken over. No agent requests are being sent. Tabs are as the agent left them.</div>}
-        <main className={nav.tool === 'agent' ? 'view flush' : 'view'}><View nav={nav} go={go} /></main>
+        <main className={nav.tool === 'agent' ? 'view flush' : 'view'}><Contained key={nav.tool}><View nav={nav} go={go} /></Contained></main>
       </div>
 
       <div className="toasts">{toasts.map((t) => <div key={t.id} className="toast">{t.msg}</div>)}</div>
@@ -189,6 +189,22 @@ export function App() {
       )}
     </div>
   );
+}
+
+/** One screen that fails says so in its own space. Without this a single bad record would blank the whole window. */
+class Contained extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="blank">
+        <b>This screen could not be shown</b>
+        <p>Your project is safe, and the other screens still work. {this.state.error.message}</p>
+        <button className="btn" onClick={() => this.setState({ error: null })}>Try again</button>
+      </div>
+    );
+  }
 }
 
 /** Ctrl+K: type to find a view or a command, arrows to move, Enter to run. */

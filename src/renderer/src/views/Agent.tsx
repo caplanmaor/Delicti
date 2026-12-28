@@ -221,7 +221,7 @@ export function AgentView({ go, nav }: ViewProps) {
                   <span className={`sico ${who(s.who)}`} aria-hidden="true" style={{ color: d.dot }}><Icon name={who(s.who)} size={13} /></span>
                   {isOpen && s.text
                     ? <span className="stitle open" onClick={(e) => { if ((e.target as HTMLElement).closest('a')) e.stopPropagation(); }}>{linked(firstLine(s.text).replace(/[:.]$/, ''))}</span>
-                    : <span className="stitle">{d.title}</span>}
+                    : <span className="stitle" title={d.title}>{d.title}</span>}
                   {s.who !== 'Agent' && <span className="who" title={s.who === 'You' || s.who === 'Delicti' ? undefined : `${s.who}, an agent connected from outside`}>{s.who}</span>}
                   <span className="meta mono">{d.meta}</span>
                 </button>
@@ -246,6 +246,7 @@ export function AgentView({ go, nav }: ViewProps) {
         </div>
 
         <div className="agent-foot">
+          <div className="asks">
           {ask && (
             <div className="ask">
               <div className="ask-head"><b>{ask.targets.length ? `Are you allowed to test ${ask.targets.map((t) => t.label).join(' and ')}?` : `Clone ${ask.repos.map((r) => r.replace('https://github.com/', '')).join(' and ')} for the agent to read?`}</b></div>
@@ -261,6 +262,7 @@ export function AgentView({ go, nav }: ViewProps) {
             </div>
           )}
           <Waiting go={go} running={!!settings?.running} auto={(task?.mode ?? 'auto') === 'auto'} onCount={setWaiting} />
+          </div>
           <div className="composer">
             <label htmlFor="goal" className="sr">Message the agent</label>
             <textarea id="goal" rows={2} value={text} placeholder={chat?.length ? 'Goal, question or correction' : codeOnly ? 'What should it look for in the code?' : 'What should it test? Add the URL and test accounts'} onChange={(e) => setText(e.target.value)}
@@ -313,9 +315,10 @@ function Waiting({ go, running, auto, onCount }: { go: (n: Nav) => void; running
         <div key={`a${a.id}`} className="ask">
           <div className="ask-head">Needs your approval<div className="tags"><span className="chip warn">{/out of scope/.test(a.why) ? 'Reaches outside scope' : /sensitive/.test(a.why) ? 'Sensitive' : 'Changes data'}</span></div></div>
           <div className="what">
+            {/* What would be sent comes before the agent's own reason: on a short window the rest has to be scrolled to. */}
+            <span className="warn-text">Why it asks: {a.why}.</span><br />
             <Author author={a.author} /> wants to {a.ask ? <><b className="mono">{a.ask.what}</b> on {a.ask.host}</> : <b>use {a.action}</b>}{a.reason ? <>. Its reason: {a.reason.replace(/[.]$/, '')}</> : ''}.
             {a.ask?.open && <> <a className="ref" onClick={() => go({ tool: a.ask.open.kind === 'tab' ? 'sender' : 'bulk', tabId: a.ask.open.id })}>See the full request</a></>}
-            <br /><span className="warn-text">Why it asks: {a.why}.</span>
           </div>
           <div className="btns">
             <button className="btn primary" onClick={() => act('approvals.decide', { id: a.id, approve: true }).catch(() => {})}>Approve</button>

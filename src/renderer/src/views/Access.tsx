@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { act, hostOf, toast, useLive } from '../api';
 import type { ViewProps } from '../App';
-import { Pane, Verdict } from './shared';
+import { Pane, Verdict, shortName } from './shared';
 import { FindingView } from './Findings';
 
 export function AccessView({ nav, go }: ViewProps) {
@@ -52,7 +52,7 @@ export function AccessView({ nav, go }: ViewProps) {
   if (finding) return <FindingView id={finding} back={() => setFinding(null)} go={go} />;
 
   return (
-    <div className="stack">
+    <div className="stack access">
       <div className="steps">
         <div className="step">
           <h4>1. Sign in as two users</h4>
@@ -65,7 +65,7 @@ export function AccessView({ nav, go }: ViewProps) {
               const mins = seen ? Math.round((Date.now() - seen) / 60_000) : null;
               return (
                 <div key={n} className="idcard">
-                  <strong>{n}</strong>
+                  <strong className="ellipsis" title={n}>{n}</strong>
                   <div className="muted small">{hosts.length ? `Signed in to ${hosts.slice(0, 3).join(', ')}${hosts.length > 3 ? ` +${hosts.length - 3}` : ''}` : 'Not signed in anywhere yet'}</div>
                   {hosts.length > 0 && mins !== null && <div className="muted small" title="Sessions run out. If replays come back skipped, sign in again.">Session from {mins < 1 ? 'just now' : mins < 90 ? `${mins} min ago` : `${Math.round(mins / 60)} h ago`}{id?.canSignInAgain ? ' · signs in again on its own' : ''}</div>}
                   <button className="btn small" onClick={() => open(n)}>Open browser</button>
@@ -78,15 +78,15 @@ export function AccessView({ nav, go }: ViewProps) {
           <h4>2. Use the app as the owner, then say what is theirs</h4>
           <p className="muted small">A finding is confirmed only when the other user receives something that belongs to the owner. Give one or more strings only the owner should see, such as their email.</p>
           <div className="row">
-            <label>Owner <select value={owner} onChange={(e) => { setOwner(e.target.value); setPicked(null); }}>{names.map((n) => <option key={n}>{n}</option>)}</select></label>
-            <label>Other user <select value={other} onChange={(e) => setOther(e.target.value)}>{names.map((n) => <option key={n}>{n}</option>)}</select></label>
+            <label className="who">Owner <select value={owner} onChange={(e) => { setOwner(e.target.value); setPicked(null); }}>{names.map((n) => <option key={n}>{n}</option>)}</select></label>
+            <label className="who">Other user <select value={other} onChange={(e) => setOther(e.target.value)}>{names.map((n) => <option key={n}>{n}</option>)}</select></label>
             <Markers key={owner + (ownerId?.markers.join('|') ?? '')} name={owner} markers={ownerId?.markers ?? []} />
           </div>
         </div>
       </div>
       <div className="split grow">
         <Pane className="grow" title={<>3. Requests to replay ({chosen.size} selected){nav.leadId ? <span className="muted small" style={{ marginLeft: 8, fontWeight: 400 }}>results go on lead {nav.leadId}</span> : null}</>}
-          actions={<button className="btn primary" disabled={running || !chosen.size || owner === other} onClick={run}>{running ? 'Replaying...' : `Replay as ${owner}, ${other} and signed out`}</button>}>
+          actions={<button className="btn primary" disabled={running || !chosen.size || owner === other} title={`Replay as ${owner}, ${other} and signed out`} onClick={run}>{running ? 'Replaying...' : `Replay as ${shortName(owner)}, ${shortName(other)} and signed out`}</button>}>
           <table className="grid">
             <thead><tr><th /><th>#</th><th>Method</th><th>Host</th><th>Path</th><th>Looks like an object ID</th></tr></thead>
             <tbody>
@@ -94,8 +94,8 @@ export function AccessView({ nav, go }: ViewProps) {
                 <tr key={c.id}>
                   <td><input type="checkbox" checked={chosen.has(c.id)} onChange={() => toggle(c.id)} /></td>
                   <td className="muted"><a className="ref" onClick={() => go({ tool: 'traffic', requestId: c.id })}>{c.id}</a></td>
-                  <td>{c.method}{c.changesData && <span className="chip warn" title="May change data. Not selected unless you tick it.">writes</span>}</td>
-                  <td>{hostOf(c)}</td><td className="path" title={c.path}>{c.path}</td>
+                  <td>{c.method}{c.changesData && ' '}{c.changesData && <span className="chip warn" title="May change data. Not selected unless you tick it.">writes</span>}</td>
+                  <td className="cut" title={hostOf(c)}>{hostOf(c)}</td><td className="path" title={c.path}>{c.path}</td>
                   <td>{c.objectIds.map((o: any, i: number) => <span key={i} className="chip id" title={o.where}>{o.name}={o.value.slice(0, 24)}</span>)}</td>
                 </tr>
               ))}
@@ -103,7 +103,7 @@ export function AccessView({ nav, go }: ViewProps) {
           </table>
           {cands && !cands.length && <div className="empty">Nothing recorded for {owner} yet. Open their browser and use the app.</div>}
         </Pane>
-        <Pane className="grow" title="4. Results" actions={last && <span className="muted small">{last.owner} vs {last.other}{last.skippedUnsafe ? `, ${last.skippedUnsafe} write requests left out` : ''}</span>}>
+        <Pane className="grow" title="4. Results" actions={last && <span className="muted small" title={`${last.owner} vs ${last.other}`}>{shortName(last.owner)} vs {shortName(last.other)}{last.skippedUnsafe ? `, ${last.skippedUnsafe} write requests left out` : ''}</span>}>
           {!last && <div className="empty">No run yet.</div>}
           {last && (
             <table className="grid">
@@ -128,5 +128,5 @@ export function AccessView({ nav, go }: ViewProps) {
 function Markers({ name, markers }: { name: string; markers: string[] }) {
   const [text, setText] = useState(markers.join(', '));
   const save = () => act('access.setIdentity', { name, markers: text.split(',').map((s) => s.trim()).filter(Boolean) }).catch(() => {});
-  return <label className="grow">Only {name} should see <input className="wide" value={text} placeholder="alice@example.com, 4111-account-number" onChange={(e) => setText(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === 'Enter' && save()} /></label>;
+  return <label className="only"><span className="ellipsis" title={`Only ${name} should see`}>Only {name} should see</span><input className="wide" value={text} placeholder="alice@example.com, 4111-account-number" onChange={(e) => setText(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === 'Enter' && save()} /></label>;
 }
