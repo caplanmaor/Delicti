@@ -1,7 +1,7 @@
 {
   "name": "@caplanmaor/delicti",
   "productName": "delicti",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Security test a web app from the terminal, by hand or with a coding agent. A finding counts only when a fixed rule sees the proof.",
   "keywords": [
     "security",
