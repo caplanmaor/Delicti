@@ -6,12 +6,12 @@
 :root {
   --bg: #0E1015; --panel: #151820; --panel2: #191D26; --raised: #1C202A; --hover: #222733; --line: #2A2F3A; --line2: #343A47; --line3: #4C5466; --rule: #20242D;
   --text: #ECEEF3; --text2: #C6CBD7; --muted: #949BAB; --faint: #6C7384;
-  --accent: #8B80FF; --accent-ink: #A9A1FF; --accent-solid: #6F63F2; --accent-hover: #7D72F7; --accent-soft: rgba(139, 128, 255, .13); --ring: rgba(139, 128, 255, .24); --ember: var(--accent);
-  --agent: #A9A1FF; --agent-soft: rgba(139, 128, 255, .13); --you: #6CB4FF;
+  --accent: #5B9BFF; --accent-ink: #8AB8FF; --accent-solid: #2F6BEB; --accent-hover: #285FD8; --accent-soft: rgba(91, 155, 255, .14); --ring: rgba(91, 155, 255, .26); --ember: var(--accent);
+  --agent: #A9A1FF; --agent-soft: rgba(139, 128, 255, .13); --you: #4FD0E0; --you-soft: rgba(79, 208, 224, .13);
   --ok: #4ADEA0; --ok-soft: rgba(74, 222, 160, .11); --ok-dot: #4ADEA0;
   --warn: #FBBF60; --warn-soft: rgba(251, 191, 96, .12); --warn-dot: #FBBF60;
   --err: #F87171; --err-soft: rgba(248, 113, 113, .12); --err-dot: #F87171; --err-line: rgba(248, 113, 113, .4);
-  --sev-critical: #FF4D6A; --sev-high: #FF8A4C; --sev-medium: #F2B93B; --sev-low: #5BA8FF; --sev-info: #94A3B8;
+  --sev-critical: #FF4D6A; --sev-high: #FF8A4C; --sev-medium: #F2B93B; --sev-low: #7FB0DC; --sev-info: #94A3B8;
   --tk-key: #9DB7FF; --tk-str: #8FD9B0; --tk-num: #F0B775; --tk-lit: #D49BF2;
   --mark: rgba(251, 191, 96, .24); --mark-ink: #FFE0A8; --mark-line: rgba(251, 191, 96, .5);
   --strong-bg: #ECEEF3; --strong-text: #14161C; --tip-bg: #2B303C; --tip-text: #ECEEF3; --tip-dim: #A2A9B8;
@@ -23,12 +23,12 @@
 :root[data-theme='light'] {
   --bg: #F5F6F8; --panel: #FFFFFF; --panel2: #F8F9FB; --raised: #FFFFFF; --hover: #EDEFF3; --line: #E3E6EC; --line2: #D4D8E0; --line3: #AAB1BE; --rule: #ECEEF2;
   --text: #14161C; --text2: #2C313C; --muted: #5B6372; --faint: #8A91A0;
-  --accent: #5B4FE6; --accent-ink: #4A3FD0; --accent-solid: #5B4FE6; --accent-hover: #4D42D4; --accent-soft: #EEEDFE; --ring: rgba(91, 79, 230, .2);
-  --agent: #5B4FE6; --agent-soft: #EEEDFE; --you: #1D6FD6;
+  --accent: #1F5FE0; --accent-ink: #184DB8; --accent-solid: #1F5FE0; --accent-hover: #1A52C4; --accent-soft: #E6EEFE; --ring: rgba(31, 95, 224, .2);
+  --agent: #5B4FE6; --agent-soft: #EEEDFE; --you: #0B6B7D; --you-soft: #DDF3F7;
   --ok: #0F6B3C; --ok-soft: #E1F5E9; --ok-dot: #1E9E5A;
   --warn: #7A4F00; --warn-soft: #FFF1CC; --warn-dot: #B97A00;
   --err: #B4232A; --err-soft: #FDE7E8; --err-dot: #E5484D; --err-line: #F2B8BA;
-  --sev-critical: #B4121F; --sev-high: #D0480F; --sev-medium: #A66A00; --sev-low: #2563EB; --sev-info: #64748B;
+  --sev-critical: #B4121F; --sev-high: #D0480F; --sev-medium: #A66A00; --sev-low: #3A72A3; --sev-info: #64748B;
   --tk-key: #2F4FB8; --tk-str: #0F7048; --tk-num: #A8580A; --tk-lit: #8A2FB8;
   --mark: #FFE9A8; --mark-ink: #4A3200; --mark-line: #E5B94A;
   --strong-bg: #1A1D24; --strong-text: #FFFFFF; --tip-bg: #1F232C; --tip-text: #F2F3F6; --tip-dim: #B4BAC6;
@@ -113,7 +113,7 @@ code { font-family: var(--mono); font-size: 12.5px; }
 .retest.there strong { color: var(--err); }
 textarea.notes { display: block; width: 100%; box-sizing: border-box; margin-top: 8px; padding: 7px 10px; border: 1px solid var(--line2); border-radius: 8px; font: inherit; color: var(--text); background: var(--panel); resize: vertical; }
 .badge.dot-badge { width: 7px; height: 7px; padding: 0; border-radius: 50%; display: inline-block; margin-left: 6px; vertical-align: middle; }
-.badge.ask-badge { background: var(--warn-dot); color: #201400; margin-left: 6px; }
+.badge.ask-badge { background: #FBBF60; color: #201400; margin-left: 6px; }
 .target { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 7px; }
 .target b { color: var(--text); font-weight: 600; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--err-dot); flex: none; }
@@ -202,7 +202,7 @@ textarea.notes { display: block; width: 100%; box-sizing: border-box; margin-top
 /* Chips and statuses */
 .chip { display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; line-height: 17px; margin-left: 4px; white-space: nowrap; background: var(--hover); color: var(--text2); }
 .chip.agent { background: var(--agent-soft); color: var(--agent); }
-.chip.tester { background: var(--accent-soft); color: var(--you); }
+.chip.tester { background: var(--you-soft); color: var(--you); }
 .chip.pin { background: var(--warn-soft); color: var(--warn); cursor: pointer; font-family: var(--mono); font-weight: 500; }
 .chip.id { font-family: var(--mono); font-weight: 500; }
 .chip.ok { background: var(--ok-soft); color: var(--ok); }
