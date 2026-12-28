@@ -172,6 +172,10 @@ export class Store {
     const sql = `SELECT ${SUMMARY_COLS} FROM requests ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`;
     return this.db.prepare(sql).all(...args, Math.min(f.limit ?? 200, 2000)) as unknown as RequestSummary[];
   }
+  /** Every request, oldest first, without headers or bodies. */
+  allRequests(): RequestSummary[] {
+    return this.db.prepare(`SELECT ${SUMMARY_COLS} FROM requests ORDER BY id`).all() as unknown as RequestSummary[];
+  }
   siteMap(): { scheme: string; host: string; port: number; path: string; methods: string; count: number; statuses: string }[] {
     return this.db.prepare(
       `SELECT scheme, host, port, CASE WHEN instr(path, '?') > 0 THEN substr(path, 1, instr(path, '?') - 1) ELSE path END AS path,

@@ -3,6 +3,7 @@ import type { Engine } from './engine.js';
 import { BlockedError, type Finding, type RequestRecord } from './types.js';
 import { buildReplay, isAuthHeader } from './accessTester.js';
 import { signInUser } from './actions3.js';
+import { CHECKS, coverageOf, unfinishedWork, type Check } from './coverage.js';
 import { assembledReply, isStream, leakIn, loose, replyText } from './aiPack.js';
 
 export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
@@ -48,12 +49,27 @@ function excerpt(r: RequestRecord, markers: string[]): string {
   return `HTTP ${r.status ?? r.error ?? 'no response'}${location ? `\nLocation: ${location}` : ''}\n\n${from > 0 ? '…' : ''}${text}${from + 600 < body.length ? '…' : ''}`;
 }
 
+/** What was and was not checked. A report without it reads as if everything had been. */
+function coveredOf(e: Engine): string[] {
+  const c = coverageOf(e);
+  if (!c.rows.length) return [];
+  const mark = { found: 'Finding', done: 'Checked', open: '**Not checked**', na: '-' } as const;
+  const names = Object.keys(CHECKS) as Check[];
+  const out = ['## What was checked', '', `${c.made} of ${c.total} checks were made on ${c.rows.length} endpoint${c.rows.length === 1 ? '' : 's'}. This is worked out from the requests that were sent. "Checked" means the test ran and nothing was proved, not that the endpoint is safe. "-" means the check does not apply, or could not be made.`, '',
+    `| Endpoint | ${names.map((n) => CHECKS[n]).join(' | ')} |`, `|---|${names.map(() => '---').join('|')}|`,
+    ...c.rows.slice(0, 200).map((r) => `| \`${r.path.replace(/[|`]/g, '')}\` | ${names.map((n) => mark[r.checks[n].state]).join(' | ')} |`), ''];
+  if (c.rows.length > 200) out.push(`And ${c.rows.length - 200} more endpoints.`, '');
+  const left = unfinishedWork(e);
+  if (left) out.push(`Left to do: ${left.short.join(', ')}.`, '');
+  return out;
+}
+
 export function reportOf(e: Engine, ids?: number[]): string {
   const all = e.store.listFindings().filter((f) => (ids ? ids.includes(f.id) : f.status === 'confirmed')).sort((a, b) => SEVERITIES.indexOf(severityOf(a)) - SEVERITIES.indexOf(severityOf(b)) || a.id - b.id);
   const scope = e.scope.include.map((r) => `${r.host}${r.port ? `:${r.port}` : ''}`).join(', ') || 'not set';
   const day = new Date().toISOString().slice(0, 10);
   const out: string[] = [`# Security test report${e.project ? `: ${e.project.name}` : ''}`, '', `Date: ${day}  `, `In scope: ${scope}  `, `Findings: ${all.length}`, ''];
-  if (!all.length) return [...out, 'No confirmed findings.', ''].join('\n');
+  if (!all.length) return [...out, 'No confirmed findings.', '', ...(ids ? [] : coveredOf(e))].join('\n');
   out.push('| # | Severity | Finding | How it was confirmed |', '|---|---|---|---|');
   for (const f of all) out.push(`| ${f.id} | ${cap(severityOf(f))} | ${f.title.replace(/\|/g, '\\|')} | ${f.kind === 'by-hand' ? 'By the tester' : 'By a fixed proof rule'} |`);
   out.push('');
@@ -73,6 +89,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
     const last = x.retests?.[x.retests.length - 1];
     if (last) out.push(`Retested ${new Date(last.ts).toISOString().slice(0, 16).replace('T', ' ')} UTC: ${last.result}. ${last.why}`, '');
   }
+  if (!ids) out.push(...coveredOf(e));
   out.push('---', 'Sessions and other secrets are left out of the commands above. Made with Balrog.', '');
   return out.join('\n');
 }
@@ -93,7 +110,7 @@ export function registerReportActions(e: Engine) {
   });
   e.define({
     name: 'findings.report', tool: 'findings', effect: 'read', schema: z.object({ ids: z.array(z.number().int()).max(200).optional().describe('Leave out for every confirmed finding.') }),
-    description: 'A report of the confirmed findings as Markdown: a summary table, then for each finding what was proved, the commands to reproduce it and the part of the response that shows it. Sessions are left out.',
+    description: 'A report of the confirmed findings as Markdown, with what was and was not checked: a summary table, then for each finding what was proved, the commands to reproduce it and the part of the response that shows it. Sessions are left out.',
     run: (e, p) => ({ result: { markdown: reportOf(e, p.ids) } }),
   });
   e.define({

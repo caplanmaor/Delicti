@@ -10,6 +10,10 @@ interface Lead {
 }
 interface Endpoint { path: string; seen: number; requests: number; firstRequestId: number | null; leadIds: number[]; ai?: boolean }
 interface Graph { leads: Lead[]; endpoints: Endpoint[]; links: { a: number; b: number; note: string }[] }
+interface Cell { state: 'found' | 'done' | 'open' | 'na'; why: string; requestIds: number[]; findingId?: number }
+interface Coverage { made: number; total: number; checks: Record<string, string>; left: string[]; neighbours: { findingId: number; path: string; check: string }[]; rows: { path: string; checks: Record<string, Cell> }[] }
+/** Icon and words for a check. The words carry it, so nothing depends on colour. */
+const CELL = { found: { icon: 's-review', label: 'Finding' }, done: { icon: 's-confirmed', label: 'Checked' }, open: { icon: 's-untested', label: 'Not checked' }, na: { icon: '', label: '\u2013' } } as const;
 type Sel = { lead: number } | { endpoint: string } | null;
 export type Filter = 'all' | 'confirmed' | 'active' | 'dead' | 'untested';
 export const FILTERS: [Filter, string][] = [['all', 'All'], ['confirmed', 'Confirmed'], ['active', 'Open'], ['dead', 'Dead ends'], ['untested', 'Untested']];
@@ -58,7 +62,8 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
   const [g] = useLive<Graph>(() => act('leads.graph'), ['leads', 'traffic', 'findings', 'scope', 'settings']);
   const [scope] = useLive<any>(() => act('scope.get'), ['scope', 'settings']);
   const [findings] = useLive<any[]>(() => act('findings.list'), ['findings']);
-  const [view, setView] = useState<'graph' | 'list'>('graph');
+  const [view, setView] = useState<'graph' | 'list' | 'coverage'>('graph');
+  const [cover] = useLive<Coverage>(() => act('leads.coverage', { all: true }), ['leads', 'traffic', 'findings', 'scope']);
   const [zoom, setZoom] = useState(1);
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const stage = useRef<HTMLDivElement>(null);
@@ -160,6 +165,7 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
   const hostLabel = targets.length > 1 ? `${targets[0]} +${targets.length - 1}` : targets[0] ?? 'Project';
   const selLead = sel && 'lead' in sel ? byId.get(sel.lead) : undefined;
   const selEndpoint = sel && 'endpoint' in sel ? g?.endpoints.find((e) => e.path === sel.endpoint) : undefined;
+  const selCover = selEndpoint && cover?.rows.find((r) => r.path === selEndpoint.path);
   const loose = (findings ?? []).filter((f) => !f.leadId && (f.status === 'confirmed' || f.status === 'needs_review'));
   const empty = !g || (!g.endpoints.length && !leads.length);
   const addLead = () => {
@@ -181,12 +187,13 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
           <div className="segmented" role="group" aria-label="View">
             <button className={view === 'graph' ? 'on' : ''} aria-pressed={view === 'graph'} onClick={() => setView('graph')}>Graph</button>
             <button className={view === 'list' ? 'on' : ''} aria-pressed={view === 'list'} onClick={() => setView('list')}>List</button>
+            <button className={view === 'coverage' ? 'on' : ''} aria-pressed={view === 'coverage'} title="Which checks were made on which endpoint, worked out from the requests sent" onClick={() => setView('coverage')}>Coverage{cover?.total ? ` ${cover.made}/${cover.total}` : ''}</button>
           </div>
-          <div className="filters" role="group" aria-label="Filter">
+          {view !== 'coverage' && <div className="filters" role="group" aria-label="Filter">
             {FILTERS.map(([f, label]) => (
               <button key={f} className={filter === f ? 'fpill on' : 'fpill'} aria-pressed={filter === f} onClick={() => setFilter(f)}>{label}<span className="n">{counts[f]}</span></button>
             ))}
-          </div>
+          </div>}
           {loose.length > 0 && <a className="ref small" title="Findings from the Access Tester that are not attached to a lead" onClick={() => go({ tool: 'access', findingId: loose[0].id })}>{loose.length} finding{loose.length === 1 ? '' : 's'} not on the map</a>}
         </div>
         <div className="gbar-right">
@@ -322,6 +329,43 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
         </div>
       )}
 
+      {view === 'coverage' && (
+        <div className="listwrap">
+          {!cover?.rows.length ? (
+            <div className="map-empty"><b>Nothing to check yet</b><span>Endpoints appear here once traffic in scope is recorded.</span></div>
+          ) : (
+            <>
+              <div className="cov-head">
+                <p><b>{cover.made} of {cover.total} checks made.</b> <span className="muted">Worked out from the requests that were sent. Checked means the test ran and nothing was proved, not that the endpoint is safe.</span></p>
+                {cover.left.length > 0 && <div className="cov-left"><span>Left to do: {cover.left.join(', ')}.</span><button className="btn small" onClick={() => say('Call leads_coverage and make the checks that are left, starting with the ones next to a finding.')}>Ask the agent to make them</button></div>}
+              </div>
+              <div className="listcard">
+                <table className="t cov" style={{ minWidth: 760 }}>
+                  <thead><tr><th style={{ width: '28%' }}>Endpoint</th>{Object.values(cover.checks).map((c) => <th key={c}>{c}</th>)}</tr></thead>
+                  <tbody>
+                    {cover.rows.filter((r) => r.path.toLowerCase().includes(find.trim().toLowerCase())).map((r) => (
+                      <tr key={r.path} className="click" onClick={() => select({ endpoint: r.path })}>
+                        <th scope="row"><code>{r.path}</code></th>
+                        {Object.keys(cover.checks).map((k) => {
+                          const c = r.checks[k], near = cover.neighbours.find((n) => n.path === r.path && n.check === k);
+                          return (
+                            <td key={k} title={near ? `${c.why} Finding ${near.findingId} is the same kind of problem close by.` : c.why}>
+                              <span className={`cov-cell ${c.state}${near ? ' near' : ''}`}>{CELL[c.state].icon && <Icon name={CELL[c.state].icon} size={13} />}{c.findingId
+                                ? <a className="ref" onClick={(ev) => { ev.stopPropagation(); go({ tool: 'access', findingId: c.findingId! }); }}>Finding {c.findingId}</a>
+                                : near ? 'Check next' : CELL[c.state].label}</span>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {selLead && <LeadDetail key={selLead.id} lead={selLead} close={() => select(null)} go={go} say={say} />}
       {selEndpoint && (
         <div className="gdetail">
@@ -329,6 +373,7 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
             <div><div className="small muted">Endpoint</div><h2 className="mono" style={{ fontSize: 15 }}>{selEndpoint.path}</h2></div>
             <span className="pill">{selEndpoint.leadIds.length ? `${selEndpoint.leadIds.length} lead${selEndpoint.leadIds.length === 1 ? '' : 's'}` : selEndpoint.requests ? 'Probed, nothing claimed' : 'Not tested'}</span>
             <div className="sum">Recorded {selEndpoint.seen} time{selEndpoint.seen === 1 ? '' : 's'}{selEndpoint.firstRequestId ? <>, first in <a className="ref" onClick={() => go({ tool: 'traffic', requestId: selEndpoint.firstRequestId! })}>req {selEndpoint.firstRequestId}</a></> : ''}.</div>
+            {selCover && <ul className="cov-list">{Object.entries(cover!.checks).filter(([k]) => selCover.checks[k].state !== 'na').map(([k, label]) => <li key={k}><Icon name={CELL[selCover.checks[k].state].icon} size={13} /><span><b>{label}: {CELL[selCover.checks[k].state].label.toLowerCase()}.</b> <span className="muted">{selCover.checks[k].why}</span></span></li>)}</ul>}
             <button className="btn primary" onClick={() => say(`Test the endpoint ${selEndpoint.path}. Add a lead for each idea with endpoint "${selEndpoint.path}", and pass its leadId on the requests you send.`)}>Ask the agent to test it</button>
           </div>
           <div className="gd-side">
@@ -401,6 +446,7 @@ function LeadDetail({ lead: l, close, go, say }: { lead: Lead; close: () => void
         </div>
       </div>
       <div className="sum">{summary}</div>
+      {stopped && d?.conditions && <div className="small muted">Tested only: {d.conditions}.</div>}
       {mode && (
         <div className="inline-form" style={{ maxWidth: 640 }}>
           <input className="grow" autoFocus value={text} placeholder={FORM[mode][0]} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') setMode(''); }} />

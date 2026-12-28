@@ -3,8 +3,7 @@ import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { safeStorage } from 'electron';
 import { callTool, INSTRUCTIONS, listTools, type Engine } from '../core/index.js';
-import { graphOf } from '../core/leads.js';
-import { skippedChecks } from '../core/coverage.js';
+import { unfinishedWork } from '../core/coverage.js';
 import { compactClaude, compactHistory, FROM_BALROG, memoryOf, TESTER_SAYS, type HistoryMessage } from '../core/memory.js';
 
 export interface ChatItem {
@@ -61,14 +60,11 @@ export class BuiltInAgent {
     if (e.depth !== 'thorough' || e.task.mode !== 'auto' || e.task.takenOver || !e.scope.include.length || this.nudges >= 3) return null;
     const lim = e.task.limits;
     if (lim && e.task.used.requests >= lim.maxRequests) return null;
-    const g = graphOf(e.store, e.scope);
-    const untested = g.endpoints.filter((x) => !x.leadIds.length && !x.requests).map((x) => x.path);
-    const idle = g.leads.filter((l) => l.kind === 'lead' && l.status === 'idea').map((l) => `lead ${l.id} (${l.title})`);
-    const skipped = skippedChecks(e);
-    if (!untested.length && !idle.length && !skipped.length) return null;
+    const left = unfinishedWork(e);
+    if (!left) return null;
     this.nudges++;
-    this.push({ role: 'note', text: `Not finished: ${[untested.length ? `${untested.length} endpoint${untested.length === 1 ? '' : 's'} not looked at` : '', idle.length ? `${idle.length} lead${idle.length === 1 ? '' : 's'} not tested` : '', ...skipped.map((s) => s.short)].filter(Boolean).join(', ')}. Continuing.` });
-    return `${FROM_BALROG} Depth is thorough and the work is not finished.${untested.length ? ` Endpoints with no lead: ${untested.slice(0, 40).join(', ')}.` : ''}${idle.length ? ` Leads with nothing sent: ${idle.slice(0, 20).join(', ')}.` : ''}${skipped.map((s) => ` ${s.tell}`).join('')} Carry on without asking. Test each one (every parameter and form). Requests you already sent count once you pass them to leads_credit on the lead they served; one lead can cover many paths that behaved the same, so never add a lead per path just to close the list. Then give your final report.`;
+    this.push({ role: 'note', text: `Not finished: ${left.short.join(', ')}. Continuing.` });
+    return `${FROM_BALROG} Depth is thorough and the work is not finished. ${left.tell} Carry on without asking. Requests you already sent count once you pass them to leads_credit on the lead they served; one lead can cover many paths that behaved the same, so never add a lead per path just to close the list. Then give your final report.`;
   }
   private gen = 0;
   private run: Promise<void> = Promise.resolve();

@@ -581,3 +581,15 @@ button.gn:hover { border-color: var(--line3); z-index: 3; }
 .inline-form { display: flex; gap: 6px; width: 100%; }
 @media (max-width: 760px) { .research { flex-direction: column; overflow: auto; } .agent-col { width: auto !important; max-width: none; border-right: 0; border-bottom: 1px solid var(--line); min-height: 420px; } .resizer { display: none; } .map-col { min-height: 520px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Coverage: which checks were made on which endpoint */
+.cov-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; font-size: 13px; }
+.cov-head p { margin: 0; }
+.cov-left { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); }
+.cov-left .btn { flex: none; }
+.cov-cell { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.cov-cell.done { color: var(--ok); } .cov-cell.open { color: var(--text2); } .cov-cell.na { color: var(--faint); }
+.cov-cell.found { color: var(--err); font-weight: 600; } .cov-cell.near { color: var(--warn); font-weight: 600; }
+.cov-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.cov-list li { display: flex; gap: 8px; align-items: baseline; }
+.cov-list svg { flex: none; transform: translateY(2px); }

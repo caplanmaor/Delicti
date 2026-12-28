@@ -1,6 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type { Engine } from './engine.js';
 import { graphOf } from './leads.js';
+import { conditionsOf, unfinishedWork } from './coverage.js';
 
 /** A message in the chat-completions format. Only what trimming needs to know. */
 export interface HistoryMessage { role: string; content?: unknown; [k: string]: unknown }
@@ -94,7 +95,8 @@ export function memoryOf(e: Engine): string {
   const open = real.filter((l) => l.stopReason === null);
   section('Leads not tested yet', open.filter((l) => !l.requests && !l.confirmed && !l.needsReview).map((l) => line(l, null)), 30);
   section('Leads tested or in progress', open.filter((l) => l.requests || l.confirmed || l.needsReview).map((l) => line(l, `${l.requests} requests${l.claim ? `. Evidence: ${l.claim}` : ''}`)), 40);
-  section('Leads given up', stopped.map((l) => line(l, `Reason: ${l.stopReason}`)), 30);
+  section('Leads given up', stopped.map((l) => line(l, `Reason: ${l.stopReason}. Tested only: ${conditionsOf(e.store, l.id) || 'nothing sent'}`)), 30);
   section('Endpoints nobody has looked at', endpoints.filter((x) => !x.leadIds.length && !x.requests).map((x) => x.path), 40);
+  section('Checks still to make (leads_coverage has the full list)', unfinishedWork(e)?.short ?? [], 12);
   return clip(e.redactor.redactText(out.join('\n')) || 'Nothing recorded yet.', MAX_MEMORY);
 }

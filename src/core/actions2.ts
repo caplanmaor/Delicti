@@ -5,6 +5,7 @@ import { looksText, parseRequest, prepareRaw, urlOf } from './httpText.js';
 import { groupResults, MARK, plan, positions } from './bulk.js';
 import { graphOf, isWithin, normalizeEndpoint, viewLeads } from './leads.js';
 import { inScope } from './scope.js';
+import { CHECKS, conditionsOf, coverageOf, unfinishedWork } from './coverage.js';
 import { rateLimitWait } from './rawSender.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -240,6 +241,16 @@ export function registerMoreActions(e: Engine) {
     run: (e) => ({ result: { ...graphOf(e.store, e.scope), links: e.store.kvGet('leads.links', []) } }),
   });
   e.define({
+    name: 'leads.coverage', tool: 'agent', effect: 'read', schema: z.object({ all: z.boolean().default(false).describe('Every endpoint with every check, not only what is left.') }),
+    description: 'Which checks were made on which endpoint, worked out from the requests sent, and what is left to do. After a finding, `neighbours` lists where the same problem is likely next: do those first. A check that was made does not mean the endpoint is safe.',
+    run: (e, p) => {
+      const c = coverageOf(e);
+      const left = unfinishedWork(e);
+      const open = c.rows.flatMap((r) => Object.entries(r.checks).filter(([, x]) => x.state === 'open').map(([check, x]) => ({ path: r.path, check, why: x.why })));
+      return { result: { made: c.made, total: c.total, checks: CHECKS, neighbours: c.neighbours, open: open.slice(0, 200), left: left?.short ?? [], next: left?.tell ?? null, ...(p.all ? { rows: c.rows } : {}) } };
+    },
+  });
+  e.define({
     name: 'leads.add', tool: 'agent', effect: 'draft',
     schema: z.object({
       title: z.string().min(1).max(120), kind: z.enum(['area', 'lead', 'group']).default('lead'),
@@ -307,14 +318,14 @@ export function registerMoreActions(e: Engine) {
     name: 'leads.stop', tool: 'agent', effect: 'draft',
     // Named `why`, not `reason`: every agent action already carries a `reason` of its own.
     schema: z.object({ id: z.number().int(), why: z.string().min(1).max(1000).describe('Why work on this lead is ending. Shown when the node is opened.') }),
-    description: 'Stop working on a lead and record why. It stays in the graph, dimmed. Stopping never means the target is safe there.',
+    description: 'Stop working on a lead and record why. It stays in the graph, dimmed. Stopping never means the target is safe there: the answer lists under what conditions it was tested (method, user, status), and nothing outside them was.',
     run: (e, p) => {
       const lead = e.store.getLead(p.id);
       if (!lead) throw new Error(`No lead ${p.id}`);
       lead.stopReason = p.why;
       e.store.saveLead(lead);
       e.changed('leads');
-      return {};
+      return { result: { testedOnly: conditionsOf(e.store, p.id) || 'nothing was sent' } };
     },
   });
   e.define({
@@ -388,6 +399,7 @@ export function registerMoreActions(e: Engine) {
       return {
         result: {
           lead,
+          conditions: conditionsOf(e.store, p.id),
           requests: e.store.listRequests({ leadId: p.id, limit: 200 }).reverse(),
           findings: e.store.listFindings().filter((f) => f.leadId === p.id),
           attempts: e.store.listLog({ limit: 1000 }).filter((l) => l.leadId === p.id).slice(0, 100),

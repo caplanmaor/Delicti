@@ -50,7 +50,7 @@ export function isWithin(leads: Lead[], id: number | null, ancestor: number): bo
 }
 
 const ID_SEGMENT = /^(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|[A-Za-z0-9_-]{24,})$/i;
-const STATIC = /\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|otf|mp4|webm|mp3|wasm)$/i;
+export const STATIC = /\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|otf|mp4|webm|mp3|wasm)$/i;
 
 /** One endpoint for every record: `/api/orders/1001` and `/api/orders/2002` are both `/api/orders/{id}`. */
 export function endpointOf(path: string): string {
@@ -83,16 +83,9 @@ export interface GraphView {
   endpoints: EndpointView[];
 }
 
-/**
- * The research map: in-scope endpoints seen in traffic and the leads on each.
- * An endpoint with no lead is listed too, so what nobody has looked at is as visible as what was tested.
- */
-export function graphOf(store: Store, scope: Scope): GraphView {
+/** How a recorded request maps to its endpoint on the map. Shared, so that the map and the coverage never disagree. */
+export function endpointKeys(store: Store, scope: Scope) {
   const scoped = scope.include.length > 0;
-  const byPath = new Map<string, EndpointView>();
-  const leadPaths = new Map<number, Map<string, number>>();
-  /** Paths where something answered other than "not found". A guessed path that does not exist is not an endpoint. */
-  const exists = new Set<string>();
   // An endpoint a lead names, such as /v1/files/{id}, also covers traffic whose id did not look like one to us (/v1/files/att-9001).
   const named = [...new Set(store.listLeads().map((l) => l.endpoint).filter((p): p is string => !!p && p.includes('{id}')).map((p) => p.slice(p.indexOf('/'))))].map((p) => p.split('/'));
   const fold = (path: string) => {
@@ -102,6 +95,20 @@ export function graphOf(store: Store, scope: Scope): GraphView {
   };
   const counts = store.pathCounts().filter((r) => !scoped || inScope(scope, `${r.scheme}://${r.host}:${r.port}${r.path}`));
   const many = new Set(counts.map((r) => `${r.host}:${r.port}`)).size > 1;
+  const keyOf = (r: { host: string; port: number; path: string }) => { const p = fold(endpointOf(r.path)); return many ? `${r.host}:${r.port}${p}` : p; };
+  return { counts, many, fold, keyOf };
+}
+
+/**
+ * The research map: in-scope endpoints seen in traffic and the leads on each.
+ * An endpoint with no lead is listed too, so what nobody has looked at is as visible as what was tested.
+ */
+export function graphOf(store: Store, scope: Scope): GraphView {
+  const { counts, many, fold } = endpointKeys(store, scope);
+  const byPath = new Map<string, EndpointView>();
+  const leadPaths = new Map<number, Map<string, number>>();
+  /** Paths where something answered other than "not found". A guessed path that does not exist is not an endpoint. */
+  const exists = new Set<string>();
   const keyOf = (r: { host: string; port: number }, path: string) => (many ? `${r.host}:${r.port}${path}` : path);
   const pathOf = (key: string) => key.slice(key.indexOf('/'));
   const at = (path: string) => {
