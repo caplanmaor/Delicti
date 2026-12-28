@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   main: {
-    build: { lib: { entry: 'src/main/index.ts', formats: ['es'] } },
+    build: { lib: { entry: { index: 'src/main/index.ts', bench: 'src/bench/main.ts' }, formats: ['es'] } },
   },
   preload: {
     // A sandboxed preload must be CommonJS.

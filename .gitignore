@@ -8,6 +8,7 @@ release/
 *.tsbuildinfo
 .vite/
 coverage/
+bench-results/
 
 # Logs
 *.log

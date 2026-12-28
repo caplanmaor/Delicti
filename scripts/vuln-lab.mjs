@@ -15,6 +15,10 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 
+// The benchmark (src/bench) runs its own copies on other ports. What is planted here is listed there too: change both.
+const NOTES_PORT = Number(process.env.LAB_NOTES_PORT) || 4020;
+const DESK_PORT = Number(process.env.LAB_DESK_PORT) || 4030;
+
 const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 const html = (res, code, body) => { res.writeHead(code, { 'content-type': 'text/html; charset=utf-8' }); res.end(`<!doctype html><meta charset="utf-8"><title>lab</title><body style="font-family:sans-serif;max-width:640px;margin:40px auto">${body}</body>`); };
 const read = (req) => new Promise((resolve) => { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => resolve(b)); });
@@ -105,7 +109,7 @@ const parse = (body, type = '') => { try { return type.includes('json') ? JSON.p
       return name in files ? json(res, 200, { name, content: files[name] }) : json(res, 404, { error: 'no such file' });
     }
     return json(res, 404, { error: 'not found' });
-  }).listen(4020, '127.0.0.1', () => console.log('Notes on http://127.0.0.1:4020  (alice / alice-pass-1, bob / bob-pass-2, root / root-pass-3)'));
+  }).listen(NOTES_PORT, '127.0.0.1', () => console.log(`Notes on http://127.0.0.1:${NOTES_PORT}  (alice / alice-pass-1, bob / bob-pass-2, root / root-pass-3)`));
 }
 
 // ------------------------------------------------------------------ Desk
@@ -156,5 +160,5 @@ const parse = (body, type = '') => { try { return type.includes('json') ? JSON.p
       return i.owner === user ? json(res, 200, i) : json(res, 403, { error: 'not your invoice' });
     }
     return json(res, 404, { error: 'not found' });
-  }).listen(4030, '127.0.0.1', () => console.log('Desk  on http://127.0.0.1:4030  (carol / carol-pass-4, dave / dave-pass-5)'));
+  }).listen(DESK_PORT, '127.0.0.1', () => console.log(`Desk  on http://127.0.0.1:${DESK_PORT}  (carol / carol-pass-4, dave / dave-pass-5)`));
 }
