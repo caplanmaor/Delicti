@@ -38,6 +38,7 @@ Test
 
 Everything else
   guide                  how to test with Delicti. Agents: read this first
+      guide ai           the part on AI assistants and WebSockets
   tools [name]           every tool, or one tool with its parameters
   call <tool> [name=value ...]      use any tool. Or one JSON object, - for standard input, or @file
   run <address>          an unattended test by the built-in agent with your own API key, for CI. See: run --help
@@ -108,6 +109,9 @@ async function status() {
   say(`Testing ${i.scope.join(', ')} (${i.depth}). Project: ${i.project.name}`);
   say(`Requests: ${task.used.requests} of ${task.limits.maxRequests}. Checks made: ${cov.made} of ${cov.total}.`);
   say(found.length ? `Findings:\n${found.map(findingLine).join('\n')}` : 'Findings: none yet.');
+  const last = need<any>(await c.call('traffic_list', { limit: 3 }));
+  const recent = (Array.isArray(last) ? last : last.requests ?? last.rows ?? []) as any[];
+  if (recent.length === 3 && recent.every((r) => r.status === null)) say('The last 3 requests got no answer: the target may have stopped.');
   if (!cov.total && !cov.left.length) say('Nothing was sent yet. Begin with: send GET /');
   else say(cov.left.length ? `Left to do: ${cov.left.join(', ')}. See: coverage` : 'Nothing is left on the list of checks.');
   const wait = need<any[]>(await c.call('approvals_list', { status: 'pending' }));
@@ -118,14 +122,17 @@ async function coverage(all: boolean) {
   const v = need(await c.call('leads_coverage', { all: true }));
   if (!v.rows.length) { say('Nothing to check yet: send a request first.'); return; }
   const word: Record<string, string> = { found: 'FINDING', done: 'checked', open: 'OPEN', na: '-' };
-  const rows = v.rows.filter((r: any) => all || Object.values<any>(r.checks).some((x) => x.state === 'open' || x.state === 'found'));
+  const show = (x: any) => (x.look ? 'LOOK' : word[x.state]);
+  const rows = v.rows.filter((r: any) => all || Object.values<any>(r.checks).some((x) => x.state === 'open' || x.state === 'found' || x.look));
   const w = Math.min(60, Math.max(8, ...rows.map((r: any) => r.path.length)));
   const names = Object.entries<string>(v.checks);
   say(`${v.made} of ${v.total} checks made.\n`);
   if (rows.length) {
     say([''.padEnd(w), ...names.map(([, n]) => n)].join('  '));
-    for (const r of rows) say([r.path.padEnd(w), ...names.map(([k, n]) => word[r.checks[k].state].padEnd(n.length))].join('  ').trimEnd());
+    for (const r of rows) say([r.path.padEnd(w), ...names.map(([k, n]) => show(r.checks[k]).padEnd(n.length))].join('  ').trimEnd());
   }
+  const extra = v.rows.flatMap((r: any) => names.filter(([k]) => r.checks[k].look || r.checks[k].cannot).map(([k, n]) => `  ${n}, ${r.path}: ${r.checks[k].why}`));
+  if (extra.length) say(`\nLook closer, or could not be checked:\n${extra.slice(0, 30).join('\n')}`);
   say(v.next ? `\nNext. ${v.next}` : '\nNothing is left on this list. Checked means the test ran and nothing was proved, not that the endpoint is safe.');
 }
 
@@ -158,7 +165,11 @@ async function send(args: string[]) {
   const lines = [`${method.toUpperCase()} ${m[3].startsWith('/') ? m[3] : `/${m[3]}`} HTTP/1.1`, ...(has('host') ? [] : [`Host: ${u.host}`]), ...heads,
     ...(body && !has('content-type') ? [`Content-Type: ${v.json !== undefined ? 'application/json' : 'application/x-www-form-urlencoded'}`] : []), ...(has('connection') ? [] : ['Connection: close'])];
   const r = need(await c.call('sender_request', { target, raw: `${lines.join('\r\n')}\r\n\r\n${body}`, as: v.as, reason: v.reason ?? 'Sent from the command line', ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
-  say(`request ${r.id}: ${r.status ?? r.error}, ${r.durationMs ?? 0} ms${r.identity ? `, as ${r.identity}` : ''}\n`);
+  if (r.status === null || r.status === undefined) {
+    say(`request ${r.id}: no answer (${r.error || 'the connection failed'})${r.identity ? `, as ${r.identity}` : ''}\nIf this keeps happening, the target may have stopped. If it stopped right after a request of yours, that request may be the cause: note it.`);
+    return 1;
+  }
+  say(`request ${r.id}: ${r.status}, ${r.durationMs ?? 0} ms${r.identity ? `, as ${r.identity}` : ''}\n`);
   const text = String(r.response ?? '');
   say(v.full || text.length <= 6000 ? text : `${text.slice(0, 6000)}\n[cut at 6000 of ${text.length} characters. Use --full, or: call traffic_get id=${r.id}]`);
 }
@@ -193,10 +204,20 @@ async function argsOf(rest: string[]): Promise<Record<string, unknown>> {
 const GUIDE = () => `You are using Delicti from a terminal. Commands start with: ${launcher()}
 The text below names tools, such as leads_add. Use any of them with: call leads_add title="Orders" endpoint=/api/orders/{id} reason="..."
 The commands start, send, user, access-test, coverage, findings and report cover the usual work. Run "tools" for the list and "tools <name>" for parameters.
+Where the text says access_run, access-test does it. sender_request is send, access_adoptSession is user, findings_report is report.
+A form sign-in is sent with --data, a JSON one with --json. Give both the body in a file, as --data @file, so that passwords stay out of the command.
+Examples:
+  call findings_proveReflection requestId=12 leadId=3 reason="..."
+  call findings_proveStored storeRequestId=12 showRequestId=13 leadId=3 reason="..."
+  call leads_update id=3 claim="What the requests showed" reason="..."
+  Looking for hidden addresses: put this in a file and use: call bulk_save @file. Then: call bulk_run id=<its id> reason="..."
+  {"title":"Hidden paths","target":{"scheme":"http","host":"localhost","port":3000},"raw":"GET /§x§ HTTP/1.1\\r\\nHost: localhost:3000\\r\\nCookie: sid={{secret:...}}\\r\\nConnection: close\\r\\n\\r\\n","type":"sniper","payloadSets":[["api/admin","api/admin/users","api/export"]],"reason":"Look for addresses no page links to"}
 A normal test: start, look around with send, sign in each test account with send and make users with user, add leads, test them, run coverage, close what it lists, then report.
 If a command ends with exit code 3, a person has to act: tell them exactly what it printed and wait. Never answer for them.
 
-${INSTRUCTIONS}`;
+${INSTRUCTIONS.split('\n').filter((l) => !ONLY_AI.test(l)).join('\n')}
+- If the app has an AI assistant or uses WebSockets, also read: ${launcher()} guide ai`;
+const ONLY_AI = /^- (AI features|WebSockets):/;
 
 async function approve(args: string[]) {
   const { values: v, positionals: [what, id] } = parse(args, { days: { type: 'string' }, ci: { type: 'boolean' } });
@@ -282,7 +303,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     const md = need(await c.call('findings_report')).markdown as string;
     if (v.out) { fs.writeFileSync(v.out, md, 'utf8'); say(`Saved ${path.resolve(v.out)}`); } else say(md);
   },
-  guide: () => say(GUIDE()),
+  guide: ([part]) => say(part === 'ai' ? INSTRUCTIONS.split('\n').filter((l) => ONLY_AI.test(l)).join('\n') : GUIDE()),
   async tools([name]) {
     const all = await c.tools();
     if (!name) { for (const t of all) say(`${t.name}${t.annotations.readOnlyHint ? '' : ' *'}\n    ${t.description.split(/(?<=\.)\s/)[0]}`); say('\n* needs a reason. Parameters: tools <name>'); return; }

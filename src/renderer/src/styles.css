@@ -589,7 +589,7 @@ button.gn:hover { border-color: var(--line3); z-index: 3; }
 .cov-left .btn { flex: none; }
 .cov-cell { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
 .cov-cell.done { color: var(--ok); } .cov-cell.open { color: var(--text2); } .cov-cell.na { color: var(--faint); }
-.cov-cell.found { color: var(--err); font-weight: 600; } .cov-cell.near { color: var(--warn); font-weight: 600; }
+.cov-cell.found { color: var(--err); font-weight: 600; } .cov-cell.look, .cov-cell.near { color: var(--warn); font-weight: 600; }
 .cov-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
 .cov-list li { display: flex; gap: 8px; align-items: baseline; }
 .cov-list svg { flex: none; transform: translateY(2px); }

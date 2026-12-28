@@ -700,9 +700,9 @@ export function registerActions(e: Engine) {
 
   // ---------------------------------------------------------------- Decoder and Compare
   e.define({
-    name: 'decoder.transform', tool: 'decoder', effect: 'read',
+    name: 'decoder.transform', tool: 'decoder', effect: 'read', asIs: ['input'],
     schema: z.object({ input: z.string(), ops: z.array(z.enum(DECODER_OPS)).min(1).max(20) }),
-    description: 'Apply encode, decode or hash steps in order.',
+    description: 'Apply encode, decode or hash steps in order. A {{secret:...}} placeholder is treated as plain text: the hidden value is never decoded.',
     run: (_e, p) => {
       const steps: { op: string; output: string }[] = [];
       let cur = p.input;
@@ -711,7 +711,7 @@ export function registerActions(e: Engine) {
     },
   });
   e.define({
-    name: 'decoder.makeJwt', tool: 'decoder', effect: 'read',
+    name: 'decoder.makeJwt', tool: 'decoder', effect: 'read', asIs: ['payload', 'header'],
     schema: z.object({
       payload: z.record(z.string(), z.unknown()).describe('The claims, such as {"sub":"gina","role":"owner"}.'),
       alg: z.enum(['none', 'HS256', 'HS384', 'HS512']).default('none'),
@@ -722,7 +722,7 @@ export function registerActions(e: Engine) {
     run: (_e, p) => ({ result: { token: makeJwt(p.payload, p.alg, p.key, p.header) } }),
   });
   e.define({
-    name: 'decoder.peel', tool: 'decoder', effect: 'read', schema: z.object({ input: z.string() }),
+    name: 'decoder.peel', tool: 'decoder', effect: 'read', asIs: ['input'], schema: z.object({ input: z.string() }),
     description: 'Detect and remove nested encodings one layer at a time.',
     run: (_e, p) => ({ result: peel(p.input) }),
   });

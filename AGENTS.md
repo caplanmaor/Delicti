@@ -18,7 +18,7 @@ Rules that are not yours to change:
 - Exit code 3 always means a person has to act. Never answer for them, edit Delicti's data to get past it, or send the request another way.
 - Send every request to the target through Delicti, not with curl. Otherwise it is outside the limits and cannot become proof.
 - Call something confirmed only if `findings` lists it as confirmed. Say what you did not check.
-- Ask for two test accounts if the app has sign-in and you were not given any. Pass passwords with `--json -` or `--json @file`.
+- Ask for two test accounts if the app has sign-in and you were not given any. Pass passwords in a file: `--json @file`, or `--data @file` for a form.
 
 ## You are changing Delicti itself
 

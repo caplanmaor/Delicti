@@ -10,7 +10,7 @@ interface Lead {
 }
 interface Endpoint { path: string; seen: number; requests: number; firstRequestId: number | null; leadIds: number[]; ai?: boolean }
 interface Graph { leads: Lead[]; endpoints: Endpoint[]; links: { a: number; b: number; note: string }[] }
-interface Cell { state: 'found' | 'done' | 'open' | 'na'; why: string; requestIds: number[]; findingId?: number }
+interface Cell { state: 'found' | 'done' | 'open' | 'na'; why: string; requestIds: number[]; findingId?: number; look?: boolean }
 interface Coverage { made: number; total: number; checks: Record<string, string>; left: string[]; againInMs?: number; neighbours: { findingId: number; path: string; check: string }[]; rows: { path: string; checks: Record<string, Cell> }[] }
 /** Icon and words for a check. The words carry it, so nothing depends on colour. */
 const CELL = { found: { icon: 's-review', label: 'Finding' }, done: { icon: 's-confirmed', label: 'Checked' }, open: { icon: 's-untested', label: 'Not checked' }, na: { icon: '', label: '\u2013' } } as const;
@@ -351,9 +351,9 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
                           const c = r.checks[k], near = cover.neighbours.find((n) => n.path === r.path && n.check === k);
                           return (
                             <td key={k} title={near ? `${c.why} Finding ${near.findingId} is the same kind of problem close by.` : c.why}>
-                              <span className={`cov-cell ${c.state}${near ? ' near' : ''}`}>{CELL[c.state].icon && <Icon name={CELL[c.state].icon} size={13} />}{c.findingId
+                              <span className={`cov-cell ${c.state}${near ? ' near' : c.look ? ' look' : ''}`}>{CELL[c.state].icon && <Icon name={CELL[c.state].icon} size={13} />}{c.findingId
                                 ? <a className="ref" onClick={(ev) => { ev.stopPropagation(); go({ tool: 'access', findingId: c.findingId! }); }}>Finding {c.findingId}</a>
-                                : near ? 'Check next' : CELL[c.state].label}</span>
+                                : near ? 'Check next' : c.look ? 'Look closer' : CELL[c.state].label}</span>
                             </td>
                           );
                         })}

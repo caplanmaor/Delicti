@@ -85,7 +85,7 @@ export function sendRaw(target: Target, bytes: Buffer, opts: { timeoutMs?: numbe
     });
     socket.on('end', () => finish('Connection closed with no response'));
     socket.on('close', () => finish('Connection closed with no response'));
-    socket.on('error', (e) => finish(e.message));
+    socket.on('error', (e) => finish(e.message || (e as NodeJS.ErrnoException).code || 'Could not connect'));
   });
 }
 

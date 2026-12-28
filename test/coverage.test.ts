@@ -60,6 +60,42 @@ describe('coverage', () => {
     await send('PATCH /api/users/2', 'bob', { role: 'user' });
     expect(state('/api/users/{id}', 'fields')).toBe('done');
   });
+  it('an owner changing their own record is not another user changing it', async () => {
+    await send('GET /api/billing/1', 'alice');
+    await send('GET /api/billing/1', 'bob');
+    await send('POST /api/billing/1', 'alice', { a: 1 });
+    expect(state('/api/billing/{id}', 'change')).toBe('open');
+    await send('GET /api/users/1', 'alice');
+    await send('GET /api/users/1', 'bob');
+    await send('PATCH /api/users/1', 'alice', { phone: '1' });
+    const cell = coverageOf(e).rows.find((r) => r.path === '/api/users/{id}')!.checks.change;
+    expect(cell).toMatchObject({ state: 'na', cannot: true });
+    expect((await call('findings_report')).result.markdown).toMatch(/Could not be checked:\n\n- Another user changes it, on `\/api\/users/);
+  });
+  it('points at a role that stuck, and the report lists what was claimed but not confirmed', async () => {
+    const lead = (await call('leads_add', { title: 'Own role', endpoint: '/api/users/{id}' })).result.id;
+    await send('GET /api/users/1', 'alice', undefined, lead);
+    await send('PUT /api/users/1', 'alice', { role: 'user' }, lead);
+    expect(coverageOf(e).rows.find((r) => r.path === '/api/users/{id}')!.checks.fields.look).toBeUndefined();
+    const id = await send('PATCH /api/users/1', 'alice', { role: 'admin' }, lead);
+    expect(coverageOf(e).rows.find((r) => r.path === '/api/users/{id}')!.checks.fields).toMatchObject({ state: 'done', look: true, why: expect.stringContaining(`request ${id} shows the new role`) });
+    expect((await call('leads_update', { leadId: lead, claim: 'Alice made herself admin.' })).status).toBe('ok');
+    const md = (await call('findings_report')).result.markdown as string;
+    expect(md).toContain('Findings: 0 confirmed, 1 not confirmed');
+    expect(md).toMatch(/## Not confirmed[\s\S]*Own role.*Alice made herself admin\. Requests sent for it: /);
+    expect(md).toContain('**Look closer**');
+  });
+  it('never decodes a hidden secret for an agent', async () => {
+    const real = e.redactor.restoreDeep(e.redactor.redactText('Cookie: sid=0123456789abcdef0123456789abcdef'));
+    const hidden = /\{\{secret:[0-9a-f]{10}\}\}/.exec(e.redactor.redactText(real))![0];
+    const secret = '0123456789abcdef0123456789abcdef';
+    for (const [tool, args] of [['decoder_transform', { input: hidden, ops: ['hex-encode'] }], ['decoder_transform', { input: hidden, ops: ['base64-encode'] }], ['decoder_peel', { input: hidden }], ['decoder_makeJwt', { payload: { a: hidden } }]] as const) {
+      const out = await callTool(e, 'script', tool, args as any) as any;
+      expect(out.status, `${tool} ${JSON.stringify(out)}`).toBe('ok');
+      const text = JSON.stringify(out.result);
+      for (const form of [secret, Buffer.from(secret).toString('hex'), Buffer.from(secret).toString('base64').slice(0, 40), Buffer.from(`{"a":"${secret}"`).toString('base64url').slice(0, 40)]) expect(text).not.toContain(form);
+    }
+  });
   it('sign-in and missing pages are not counted, and ignores what is out of scope', async () => {
     await send('GET /nope', 'alice');
     expect(state('/nope', 'users')).toBeUndefined();

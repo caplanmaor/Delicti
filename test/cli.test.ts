@@ -184,7 +184,10 @@ describe('the command', () => {
     const codes = await Promise.all(wrong.map(async (args) => [args.join(' '), (await cli(home, args)).code]));
     expect(codes).toEqual(wrong.map((args) => [args.join(' '), 2]));
     expect((await cli(home, ['send', 'GET', '/'])).out).toMatch(/not running/);
-    expect((await cli(home, ['guide'])).out).toMatch(/exit code 3/);
+    const guide = (await cli(home, ['guide'])).out;
+    expect(guide).toMatch(/exit code 3/);
+    expect(guide).not.toContain('- AI features:');
+    expect((await cli(home, ['guide', 'ai'])).out).toMatch(/^- WebSockets:[\s\S]*- AI features:/);
   }, 60_000);
 });
 

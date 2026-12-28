@@ -29,6 +29,8 @@ export interface ActionDef<S extends z.ZodType = z.ZodType> {
   /** read: no change. draft: prepares work. setting: undoable configuration. network: sends to a target. control: tester-only switches. */
   effect: Effect;
   testerOnly?: boolean;
+  /** Parameters in which an agent's {{secret:...}} placeholders stay as they are, because the answer would show the real value in another form. */
+  asIs?: string[];
   /** Network actions list every request they will send so scope, limits and approval are checked first. */
   targets?: (e: Engine, params: z.infer<S>, agent?: boolean) => { url: string; method: string; text?: string }[];
   run: (e: Engine, params: z.infer<S>, actor: Actor, reason: string | null, ctx: { leadId: number | null }) => Promise<RunOutput> | RunOutput;
@@ -172,7 +174,8 @@ export class Engine extends EventEmitter {
     const author = actorLabel(actor);
     const reason = opts.reason?.trim() || null;
 
-    const parsed = def.schema.safeParse(agent ? this.redactor.restoreDeep(rawParams ?? {}) : rawParams ?? {});
+    const given = (rawParams ?? {}) as Record<string, unknown>;
+    const parsed = def.schema.safeParse(agent ? { ...this.redactor.restoreDeep(given), ...Object.fromEntries((def.asIs ?? []).filter((k) => k in given).map((k) => [k, given[k]])) } : given);
     if (!parsed.success) return { status: 'error', message: parsed.error.issues.map((i) => `${i.path.join('.') || 'params'}: ${i.message}`).join('; ') };
     const params: any = parsed.data;
 

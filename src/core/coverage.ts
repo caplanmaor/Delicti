@@ -23,6 +23,10 @@ export interface Cell {
   why: string;
   requestIds: number[];
   findingId?: number;
+  /** The check ran and something looked wrong. Not proof: somebody has to look. */
+  look?: boolean;
+  /** Not applicable only because it could not be made here, which a report has to say. */
+  cannot?: boolean;
 }
 export interface CoverageRow { path: string; checks: Record<Check, Cell> }
 export interface Neighbour { findingId: number; path: string; check: Check }
@@ -83,6 +87,27 @@ function ownRecord(e: Engine, r: RequestSummary): boolean {
   return /^\s*\{/.test(text) && mine.some((m) => text.includes(m)) && !others.some((m) => text.includes(m));
 }
 
+/** Whose record an address is: the user whose own data it returns, or else the first one it was opened for. Their own change to it tests nothing. */
+function ownerOf(e: Engine, same: RequestSummary[]): string | null {
+  const reads = same.filter((r) => SAFE_METHODS.has(r.method) && opened(r));
+  return (reads.find((r) => ownRecord(e, r)) ?? reads[0] ?? same.find(opened))?.identity ?? null;
+}
+
+/** A field such as role that a user sent for their own record and that came back changed. */
+function stuckField(e: Engine, own: RequestSummary[], tries: RequestSummary[]): { id: number; field: string } | null {
+  const json = (id: number, part: 'reqBody' | 'respBody'): Record<string, unknown> => { try { const v = JSON.parse(e.store.getRequest(id)?.[part].toString('utf8') ?? ''); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; } };
+  for (const t of tries.filter(opened)) {
+    const reply = json(t.id, 'respBody');
+    for (const [field, v] of Object.entries(json(t.id, 'reqBody'))) {
+      if (typeof v === 'object' || !PRIVILEGE.test(`${field}=`) || reply[field] !== v) continue;
+      const before = own.filter((r) => r.id < t.id && SAFE_METHODS.has(r.method)).at(-1);
+      const was = before && json(before.id, 'respBody');
+      if (was && field in was && was[field] !== v) return { id: t.id, field };
+    }
+  }
+  return null;
+}
+
 export function coverageOf(e: Engine): Coverage {
   const { keyOf } = endpointKeys(e.store, e.scope);
   const sent = e.store.allRequests().filter((r) => inScope(e.scope, `${r.scheme}://${r.host}:${r.port}${r.path}`));
@@ -117,7 +142,7 @@ export function coverageOf(e: Engine): Coverage {
     const twoUsers = (pick: (r: RequestSummary) => boolean) => {
       const byUrl = new Map<string, RequestSummary[]>();
       for (const r of rs) if (answered(r) && r.identity && r.identity !== 'signed out') { const had = byUrl.get(r.path); if (had) had.push(r); else byUrl.set(r.path, [r]); }
-      return [...byUrl.values()].flatMap((same) => same.filter((r) => r.source !== 'proxy' && pick(r) && same.some((o) => o.identity !== r.identity)));
+      return [...byUrl.values()].flatMap((same) => same.filter((r) => r.source !== 'proxy' && pick(r) && same.some((o) => o.identity !== r.identity) && (SAFE_METHODS.has(r.method) || r.identity !== ownerOf(e, same))));
     };
     const reads = signIn ? [] : twoUsers((r) => SAFE_METHODS.has(r.method));
     const changes = signIn ? [] : twoUsers((r) => !SAFE_METHODS.has(r.method));
@@ -126,6 +151,7 @@ export function coverageOf(e: Engine): Coverage {
 
     const parent = path.replace(/\/\{id\}.*$/, '');
     const makes = (every.get(parent) ?? []).filter((r) => r.method === 'POST' && answered(r));
+    const cannot = (c: Cell): Cell => (c.state === 'na' ? { ...c, cannot: true } : c);
     const cannotMake = segs.some((s) => ACCOUNT.test(s)) ? 'Accounts are not created here, so nobody else\'s is changed.'
       : makes.length && !makes.some(opened) && makes.every((r) => [404, 405, 501].includes(r.status!)) ? 'Records of this kind cannot be created here, and nobody else\'s is changed.' : null;
 
@@ -136,15 +162,15 @@ export function coverageOf(e: Engine): Coverage {
         users: reads.length ? cell('users', 'done', `Read as ${[...new Set(reads.map((r) => r.identity))].join(' and ')}.`, reads)
           : signIn ? cell('users', 'na', 'Part of signing in.') : !readable ? cell('users', 'na', 'No test user has opened it.')
           : !names && !segs.some((s) => STAFF.test(s)) ? cell('users', 'na', 'Names no record, so each user is shown their own.')
-          : users.length < 2 ? cell('users', 'na', 'Needs two test users.') : cell('users', 'open', 'Only one test user has opened the same address.'),
+          : users.length < 2 ? cannot(cell('users', 'na', 'Needs two test users.')) : cell('users', 'open', 'Only one test user has opened the same address.'),
         signedOut: out.length ? cell('signedOut', 'done', `Answered ${[...new Set(out.map((r) => r.status))].join(', ')}.`, out)
           : signIn || !readable ? cell('signedOut', 'na', signIn ? 'Part of signing in.' : 'No test user has opened it.') : cell('signedOut', 'open', 'Never requested without a session.'),
         change: changes.length ? cell('change', 'done', `${[...new Set(changes.map((r) => `${r.method} as ${r.identity}: ${r.status}`))].slice(0, 4).join(', ')}.`, changes)
-          : signIn || !names || !segs.includes('{id}') || !readable ? cell('change', 'na', 'Does not name a record a test user can read.') : users.length < 2 ? cell('change', 'na', 'Needs two test users.')
-          : cannotMake ? cell('change', 'na', cannotMake) : cell('change', 'open', 'No test user has tried to change a record another one made.'),
+          : signIn || !names || !segs.includes('{id}') || !readable ? cell('change', 'na', 'Does not name a record a test user can read.') : users.length < 2 ? cannot(cell('change', 'na', 'Needs two test users.'))
+          : cannotMake ? cannot(cell('change', 'na', cannotMake)) : cell('change', 'open', 'No test user has tried to change a record another one made.'),
         input: hostile.length ? cell('input', 'done', `Tried a quote or an HTML tag in ${params.slice(0, 5).join(', ') || 'the address'}.`, hostile)
           : params.length ? cell('input', 'open', `Takes ${params.slice(0, 5).join(', ')}.`) : cell('input', 'na', 'Takes no input that was seen.'),
-        fields: fields ? (fields.missing.length ? cell('fields', 'open', `${fields.missing.join(' and ')} with a field such as role not tried.`) : cell('fields', 'done', 'PUT and PATCH tried with a field that was not offered.', fields.by))
+        fields: fields ? (fields.missing.length ? cell('fields', 'open', `${fields.missing.join(' and ')} with a field such as role not tried.`) : fields.stuck ? { ...cell('fields', 'done', `The reply to request ${fields.stuck.id} shows the new ${fields.stuck.field}, which was different before. Check whether it stuck.`, fields.by), look: true } : cell('fields', 'done', 'PUT and PATCH tried with a field that was not offered.', fields.by))
           : cell('fields', 'na', 'Not a user\'s own account record.'),
       },
     };
@@ -180,18 +206,19 @@ function neighboursOf(confirmed: Finding[], rows: CoverageRow[], pathOf: (id: nu
 
 /** The test users' own account records, and which ways of adding a field to them were not tried. */
 function fieldChecks(e: Engine, sent: RequestSummary[], keyOf: (r: RequestSummary) => string) {
-  const records = new Map<string, { key: string; host: string; path: string; user: string; missing: string[]; by: RequestSummary[] }>();
+  const records = new Map<string, { key: string; host: string; path: string; user: string; missing: string[]; by: RequestSummary[]; stuck: { id: number; field: string } | null }>();
   for (const r of sent) {
     if (r.method !== 'GET' || !opened(r) || !r.identity) continue;
     const path = r.path.split('?')[0];
     const key = keyOf(r);
     if (records.has(key) || !parts(path).some((s) => ACCOUNT.test(s)) || !ownRecord(e, r)) continue;
-    records.set(key, { key, host: `${r.host}:${r.port}`, path, user: r.identity, missing: [], by: [] });
+    records.set(key, { key, host: `${r.host}:${r.port}`, path, user: r.identity, missing: [], by: [], stuck: null });
   }
   if (!records.size) return [];
   const tries = sent.filter((r) => r.source !== 'proxy' && !SAFE_METHODS.has(r.method) && answered(r) && records.has(keyOf(r)) && factsOf(e.store, r).privilege);
   for (const rec of records.values()) {
     rec.by = tries.filter((r) => keyOf(r) === rec.key);
+    rec.stuck = stuckField(e, sent.filter((r) => r.path.split('?')[0] === rec.path && r.identity === rec.user && opened(r)), rec.by);
     rec.missing = ['PUT', 'PATCH'].filter((m) => !rec.by.some((r) => r.method === m));
   }
   return [...records.values()];
@@ -219,8 +246,8 @@ export function skippedChecks(e: Engine, all?: RequestSummary[]): Skipped[] {
 const HOW: Record<Check, string> = {
   users: 'replay a request the owner made as the other test user with access_run, which also sends it signed out',
   signedOut: 'send it without a session',
-  change: 'create a record as one test user with their marker in it, then send PUT, PATCH and DELETE to it as the other. If records cannot be created there, try POST once so that shows',
-  input: 'put a quote and an HTML tag in each parameter',
+  change: 'create a record as one test user with their marker in it, then send PUT, PATCH and DELETE to it as the other. If you cannot create one, send POST once to the address without the id, so that shows',
+  input: 'put a quote and an HTML tag in each parameter named here',
   fields: 'send PUT and PATCH as the record\'s own user with a field such as role',
 };
 
@@ -240,11 +267,12 @@ export function unfinishedWork(e: Engine): { short: string[]; tell: string } | n
   const n = open.reduce((s, x) => s + x.paths.length, 0);
   const count = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
   const short = [
-    untested.length ? `${count(untested.length, 'endpoint')} not looked at` : '', idle.length ? `${count(idle.length, 'lead')} not tested` : '',
+    untested.length ? `${count(untested.length, 'endpoint')} with no lead` : '', idle.length ? `${count(idle.length, 'lead')} not tested` : '',
     near.size ? `${count(near.size, 'check')} next to a finding not made` : '', n ? `${count(n, 'other check')} not made` : '', ...c.skipped.map((s) => s.short),
   ].filter(Boolean);
   if (!short.length) return null;
-  const list = (check: Check, paths: string[]) => `"${CHECKS[check]}" on ${paths.slice(0, 15).join(', ')}${paths.length > 15 ? ` and ${paths.length - 15} more` : ''} (${HOW[check]})`;
+  const takes = (p: string) => c.rows.find((r) => r.path === p)!.checks.input.why.replace(/^Takes |\.$/g, '');
+  const list = (check: Check, paths: string[]) => `"${CHECKS[check]}" on ${paths.slice(0, 15).map((p) => (check === 'input' ? `${p} (${takes(p)})` : p)).join(', ')}${paths.length > 15 ? ` and ${paths.length - 15} more` : ''} (${HOW[check]})`;
   const nearText = [...new Set(c.neighbours.map((x) => x.findingId))].map((id) => {
     const mine = c.neighbours.filter((x) => x.findingId === id);
     return ` The problem in finding ${id} is often repeated next to it, so do these first: ${[...new Set(mine.map((x) => x.check))].map((k) => list(k, mine.filter((x) => x.check === k).map((x) => x.path))).join('; ')}.`;

@@ -55,21 +55,40 @@ function coveredOf(e: Engine): string[] {
   if (!c.rows.length) return [];
   const mark = { found: 'Finding', done: 'Checked', open: '**Not checked**', na: '-' } as const;
   const names = Object.keys(CHECKS) as Check[];
-  const out = ['## What was checked', '', `${c.made} of ${c.total} checks were made on ${c.rows.length} endpoint${c.rows.length === 1 ? '' : 's'}. This is worked out from the requests that were sent. "Checked" means the test ran and nothing was proved, not that the endpoint is safe. "-" means the check does not apply, or could not be made.`, '',
+  const out = ['## What was checked', '', `${c.made} of ${c.total} checks were made on ${c.rows.length} endpoint${c.rows.length === 1 ? '' : 's'}. This is worked out from the requests that were sent. "Checked" means the test ran and nothing was proved, not that the endpoint is safe. "Look closer" means the test ran and the answer looked wrong. "-" means the check does not apply, or could not be made.`, '',
     `| Endpoint | ${names.map((n) => CHECKS[n]).join(' | ')} |`, `|---|${names.map(() => '---').join('|')}|`,
-    ...c.rows.slice(0, 200).map((r) => `| \`${r.path.replace(/[|`]/g, '')}\` | ${names.map((n) => mark[r.checks[n].state]).join(' | ')} |`), ''];
+    ...c.rows.slice(0, 200).map((r) => `| \`${r.path.replace(/[|`]/g, '')}\` | ${names.map((n) => (r.checks[n].look ? '**Look closer**' : mark[r.checks[n].state])).join(' | ')} |`), ''];
   if (c.rows.length > 200) out.push(`And ${c.rows.length - 200} more endpoints.`, '');
+  const names2 = names.map((n) => ({ n, rows: c.rows.filter((r) => r.checks[n].cannot) })).filter((x) => x.rows.length);
+  if (names2.length) out.push('Could not be checked:', '', ...names2.flatMap(({ n, rows }) => rows.slice(0, 30).map((r) => `- ${CHECKS[n]}, on \`${r.path.replace(/[|`]/g, '')}\`: ${r.checks[n].why}`)), '');
   const left = unfinishedWork(e);
   if (left) out.push(`Left to do: ${left.short.join(', ')}.`, '');
   return out;
+}
+
+/** What was seen but not proved. Left out, a report would hide it; mixed in, it would pass for proof. */
+function unprovenOf(e: Engine): { count: number; lines: string[] } {
+  const findings = e.store.listFindings();
+  const proven = new Set(findings.filter((f) => f.status === 'confirmed').map((f) => f.leadId));
+  const review = findings.filter((f) => f.status === 'needs_review');
+  const claims = e.store.listLeads().filter((l) => l.claim && !proven.has(l.id));
+  if (!review.length && !claims.length) return { count: 0, lines: [] };
+  const of = (ids: number[]) => (ids.length ? ` Requests sent for it: ${ids.slice(0, 10).join(', ')}${ids.length > 10 ? ` and ${ids.length - 10} more` : ''}.` : '');
+  return {
+    count: review.length + claims.length,
+    lines: ['## Not confirmed', '', 'No fixed rule proved these. Check them by hand before you rely on them, and do not read them as cleared.', '',
+      ...claims.map((l) => `- **${l.title}**${l.endpoint ? ` (\`${l.endpoint.replace(/`/g, '')}\`)` : ''}: ${e.redactor.redactText(l.claim!)}${of(e.store.listRequests({ leadId: l.id, limit: 200 }).map((r) => r.id).reverse())}`),
+      ...review.map((f) => `- **${f.title}**: ${f.proof}${of(f.requestIds)}`), ''],
+  };
 }
 
 export function reportOf(e: Engine, ids?: number[]): string {
   const all = e.store.listFindings().filter((f) => (ids ? ids.includes(f.id) : f.status === 'confirmed')).sort((a, b) => SEVERITIES.indexOf(severityOf(a)) - SEVERITIES.indexOf(severityOf(b)) || a.id - b.id);
   const scope = e.scope.include.map((r) => `${r.host}${r.port ? `:${r.port}` : ''}`).join(', ') || 'not set';
   const day = new Date().toISOString().slice(0, 10);
-  const out: string[] = [`# Security test report${e.project ? `: ${e.project.name}` : ''}`, '', `Date: ${day}  `, `In scope: ${scope}  `, `Findings: ${all.length}`, ''];
-  if (!all.length) return [...out, 'No confirmed findings.', '', ...(ids ? [] : coveredOf(e))].join('\n');
+  const unproven = ids ? { count: 0, lines: [] } : unprovenOf(e);
+  const out: string[] = [`# Security test report${e.project ? `: ${e.project.name}` : ''}`, '', `Date: ${day}  `, `In scope: ${scope}  `, `Findings: ${all.length}${ids ? '' : ' confirmed'}${unproven.count ? `, ${unproven.count} not confirmed` : ''}`, ''];
+  if (!all.length) return [...out, 'No confirmed findings.', '', ...unproven.lines, ...(ids ? [] : coveredOf(e))].join('\n');
   out.push('| # | Severity | Finding | How it was confirmed |', '|---|---|---|---|');
   for (const f of all) out.push(`| ${f.id} | ${cap(severityOf(f))} | ${f.title.replace(/\|/g, '\\|')} | ${f.kind === 'by-hand' ? 'By the tester' : 'By a fixed proof rule'} |`);
   out.push('');
@@ -89,6 +108,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
     const last = x.retests?.[x.retests.length - 1];
     if (last) out.push(`Retested ${new Date(last.ts).toISOString().slice(0, 16).replace('T', ' ')} UTC: ${last.result}. ${last.why}`, '');
   }
+  out.push(...unproven.lines);
   if (!ids) out.push(...coveredOf(e));
   out.push('---', 'Sessions and other secrets are left out of the commands above. Made with Delicti.', '');
   return out.join('\n');
@@ -110,7 +130,7 @@ export function registerReportActions(e: Engine) {
   });
   e.define({
     name: 'findings.report', tool: 'findings', effect: 'read', schema: z.object({ ids: z.array(z.number().int()).max(200).optional().describe('Leave out for every confirmed finding.') }),
-    description: 'A report of the confirmed findings as Markdown, with what was and was not checked: a summary table, then for each finding what was proved, the commands to reproduce it and the part of the response that shows it. Sessions are left out.',
+    description: 'A report as Markdown: the confirmed findings, then what was claimed on leads but not confirmed, and what was and was not checked. For the confirmed ones: a summary table, then for each finding what was proved, the commands to reproduce it and the part of the response that shows it. Sessions are left out.',
     run: (e, p) => ({ result: { markdown: reportOf(e, p.ids) } }),
   });
   e.define({
