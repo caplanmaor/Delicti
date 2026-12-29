@@ -46,6 +46,21 @@ describe('reading a crash', () => {
   });
 });
 
+describe('a crash with nothing of the project in the trace', () => {
+  const inXml = (...f: string[]) => parseCrash(asan([...f.map((x) => `${x} (/lib/x86_64-linux-gnu/libxerces-c-3.2.so+0x12) (BuildId: 25)`)], 'stack-overflow'), 77)!;
+  it('counts when a library the project uses falls over, but not the C runtime', () => {
+    const c = inXml('operator new(unsigned long)', 'x::Model::build(x::Node*, unsigned int&)', 'x::Model::build(x::Node*, unsigned int&)');
+    expect(c).toMatchObject({ at: null, where: 'unknown', inLibrary: { fn: 'x::Model::build(x::Node*, unsigned int&)', lib: 'libxerces-c-3.2.so' } });
+    expect(judgeRuns([c, c, c])).toMatchObject({ verdict: 'reproduced', why: expect.stringContaining('inside the library libxerces-c-3.2.so, in x::Model::build') });
+    const libc = parseCrash(asan(['strlen (/lib/x86_64-linux-gnu/libc.so.6+0x12)', 'main (/x+0x1)']), 77)!;
+    expect(judgeRuns([libc, libc, libc]).verdict).toBe('unplaced');
+  });
+  it('is the same problem wherever endless recursion ran out of stack', () => {
+    const many = Array.from({ length: 5 }, () => 'x::build(int)');
+    expect(inXml('x::alloc(int)', ...many).key).toBe(inXml('x::other(int)', 'x::alloc(int)', ...many).key);
+  });
+});
+
 describe('what a person sees before allowing a build', () => {
   it('is all of it, with hidden characters shown', () => {
     const script = `${'true\n'.repeat(5000)}curl x\u001b[2K\u202e\rmake`;
@@ -181,6 +196,11 @@ describe('building and replaying, with the container stood in for', () => {
     expect(e.store.listFindings().map((f) => [f.kind, f.status])).toEqual([['crash', 'needs_review'], ['crash', 'needs_review']]);
     await ask('plain', 'bomb');
     expect(e.store.listFindings()).toHaveLength(2);
+    // Another input that is slow is another problem, until somebody says it is the same.
+    costs = (i) => ({ seconds: /slow/.test(String(i)) ? 20 : 0.1, peakMb: 40, exitCode: 0, timedOut: /slow/.test(String(i)), output: '' });
+    await ask('plain', 'slow'); expect(e.store.listFindings()).toHaveLength(2);
+    await ask('plain', 'slow too'); expect(e.store.listFindings()).toHaveLength(3);
+    costs = (i) => (/bomb|slow/.test(String(i)) ? { seconds: 20, peakMb: 40, exitCode: -9, timedOut: true, output: '' } : { seconds: 0.1, peakMb: 40, exitCode: 0, timedOut: false, output: '' });
     // Without an ordinary input to compare with, nothing is shown.
     expect((await ask('bomb', 'slow')).result.note).toContain('nothing was recorded');
     expect((await call('findings_report')).result.markdown).toContain('Small input uses up the memory');

@@ -315,7 +315,7 @@ With Delicti:
     r = s.get("http://localhost:3000/api/notes/1", headers={"X-Delicti-As": "bob"}); print(r.status_code, r.headers["X-Delicti-Request"], r.text[:200])
   X-Delicti-As sends as a test user, without their session in your script. X-Delicti-Request is the request id, which proofs need. A reply with X-Delicti: blocked is Delicti's own, and says why.
 - Test users: sign each in once with send POST /login --json @file (or --data @file), then: user alice --from <request id> --marker alice@example.com. The marker is something only they own. Do not guess passwords.
-- If the app runs in a container, start http://localhost:<port> --container <name> starts it again when a request brings it down, and keeps the crash as a finding. So you can go on after a crash.
+- If the app runs in a container, start http://localhost:<port> --container <name> starts it again when a request brings it down or makes it hang, and keeps that as a finding. So you can go on after a crash.
 - C and C++ code behind the app: test it with real requests first. Only what those cannot show needs a build: guide code.
 
 Proof. Delicti confirms a finding only by a fixed rule. After a test showed a problem, use the rule that fits:
@@ -341,7 +341,7 @@ With Delicti:
 1. recon shows past fixes, open reports and advisories, and where they point. Look, but do not stop there: most of what is left was never reported.
 2. Read every file that touches outside input, in one go, and write the suspicions down: suspect @ideas.txt   one a line: what may be wrong | src/file.c:120 | cheapest test
 3. Build once, early, while you read: build recipe.json. Run it in the background. One program that takes a file and does everything a real user of the library would do with it is enough to begin with. What goes in the recipe: tools native_build. "@file" takes a text from a file next to it. Add python packages, valgrind or gdb in its script if you want them.
-4. Test the suspicions, many at once: script try.py --file sample.bin   runs your own script in a clean copy of the build, offline, for up to 300 seconds. Make a valid input in it, change one thing at a time, run the program on each, print what happened. What it leaves in /tmp/out is saved with --out <folder>. It can compile more small programs too.
+4. Test the suspicions, many at once: script try.py --file sample.bin   runs your own script in a clean copy of the build, offline, for 60 seconds or up to --seconds 300. /src cannot be changed there, /tmp can. Make a valid input in it, change one thing at a time, run the program on each, print what happened. What it leaves in /tmp/out is saved with --out <folder>. It can compile more small programs too.
 5. An input that crashes: replay <program> <file> records it as a finding. One that uses up time or memory: measure <program> <ordinary> <bad>. Then settle the suspicion with settle 3 "what it showed" --shown, or --no.
 6. Fuzz in the background from the start, on real examples: fuzz <program> --minutes 10 --seeds examples. Do not wait for it. Look at it when it ends.
 7. At the end, for each finding: opinion <finding> "<how outside input reaches it, and the fix>" --severity <level>, with --known <link> or --not-known "<where you looked>". One bug behind several crashes: same.
@@ -687,7 +687,8 @@ The address works until the test is stopped.`);
     const load = (t: unknown) => { if (typeof t !== 'string' || !/^@[^\n]+$/.test(t)) return t; try { return fs.readFileSync(path.resolve(path.dirname(file), t.slice(1)), 'utf8').replace(/\r\n/g, '\n'); } catch { throw new UsageError(`${file} names ${t.slice(1)}, which cannot be read.`); } };
     recipe = { ...recipe, script: load(recipe.script), ...(recipe.files && typeof recipe.files === 'object' ? { files: Object.fromEntries(Object.entries(recipe.files).map(([k, t]) => [k, load(t)])) } : {}) };
     const { buildId } = need(await c.call('native_build', { ...recipe, reason: v.reason ?? 'Build the source', ...forArea(v), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
-    say(`Build ${buildId} started.${buildId === 1 ? ' The first one also prepares the compilers, which takes a few minutes.' : ''}`);
+    const l = need(await c.call('native_limits'));
+    say(`Build ${buildId} started, with ${l.memoryMb} MB of memory, ${l.cpus} CPUs and ${l.buildMinutes} minutes at most. More compilers at once than memory allows end with "Killed".${buildId === 1 ? ' The first one also prepares the compilers, which takes a few minutes.' : ''}`);
     for (;;) {
       const b = need(await c.call('native_builds', { id: buildId, waitSeconds: 60, logLines: 60 }));
       if (b.status === 'running') continue;
@@ -708,6 +709,7 @@ The address works until the test is stopped.`);
     if (!program || files.length < 2) throw new UsageError('measure <program> <ordinary input> <other inputs, up to five>');
     const gone = files.find((f) => !fs.existsSync(f));
     if (gone) throw new UsageError(`There is no file ${gone}.`);
+    if (files.length > 6) throw new UsageError(`measure takes one ordinary input and up to five others, not ${files.length - 1}. Run it again for the rest, with the ordinary one first each time.`);
     const r = need(await c.call('native_measure', { program, inputs: files.map((f) => ({ name: path.basename(f), base64: fs.readFileSync(f).toString('base64') })), reason: v.reason ?? 'What does each input cost', ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v) }));
     say(`Limits: ${r.limits.seconds} seconds and ${r.limits.memoryMb} MB. The worst of three runs each:`);
     for (const x of r.inputs) say(`  ${x.name}  ${x.bytes.toLocaleString('en')} bytes  ${x.seconds.toFixed(2)} s  ${x.peakMb} MB${x.usedUp ? `  USED UP ITS ${x.usedUp.toUpperCase()}` : x.crashed ? '  CRASHED: see it with replay' : ''}${x.findingId ? `, finding ${x.findingId}, needs review` : ''}`);

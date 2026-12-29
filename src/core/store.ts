@@ -329,9 +329,12 @@ export class Store {
 
   // --- findings
   addFinding(f: Omit<Finding, 'id' | 'ts' | 'agentOpinion'>): number {
+    // A number is never given twice, also after a finding was merged into another: reports and notes name it.
+    const id = Math.max(Number((this.db.prepare('SELECT MAX(id) AS n FROM findings').get() as { n: number | null }).n ?? 0), this.kvGet('lastFinding', 0)) + 1;
+    this.kvSet('lastFinding', id);
     return Number(this.db.prepare(
-      'INSERT INTO findings(ts, author, kind, title, status, proof, evidence, request_ids, lead_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    ).run(Date.now(), f.author, f.kind, f.title, f.status, f.proof, JSON.stringify(f.evidence), JSON.stringify(f.requestIds), f.leadId ?? null).lastInsertRowid);
+      'INSERT INTO findings(id, ts, author, kind, title, status, proof, evidence, request_ids, lead_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(id, Date.now(), f.author, f.kind, f.title, f.status, f.proof, JSON.stringify(f.evidence), JSON.stringify(f.requestIds), f.leadId ?? null).lastInsertRowid);
   }
   private findingRow = (r: any): Finding => ({
     id: r.id, ts: r.ts, author: r.author, kind: r.kind, title: r.title, status: r.status, proof: r.proof,

@@ -109,7 +109,8 @@ export function registerNative(e: Engine) {
 
   /** The build and program an action names, checked to be usable. */
   const programOf = (en: Engine, p: { buildId?: number; source?: string; program: string }) => {
-    const build = p.buildId ? en.store.getBuild(p.buildId) : en.store.listBuilds().find((b) => b.status === 'ok' && b.image && (!p.source || b.source === p.source));
+    const build = p.buildId ? en.store.getBuild(p.buildId) : en.store.listBuilds().find((b) => b.status === 'ok' && b.image && (!p.source || b.source === p.source) && b.recipe.programs.some((x: Program) => x.name === p.program))
+      ?? en.store.listBuilds().find((b) => b.status === 'ok' && b.image && (!p.source || b.source === p.source));
     if (!build) throw new Error(p.buildId ? `No build ${p.buildId}` : 'There is no working build yet. Use native.build first.');
     if (build.status !== 'ok' || !build.image) throw new Error(`Build ${build.id} cannot be used: ${build.image ? build.status : 'its image is gone, build it again'}.`);
     const prog = build.recipe.programs.find((x: Program) => x.name === p.program);
@@ -144,7 +145,7 @@ export function registerNative(e: Engine) {
       // Seen in the code as it is, which is worth more than in a changed copy of it.
       if (f?.status === 'needs_review' && x?.changedCopy && !changed && store.getCrash(x.crashId)?.key === v.crash.key) store.setCrashProof(findingId, titleOf(v.crash), `${v.why}${UNCONFIRMED}`, { ...x, crashId, trace: v.crash.trace, program, buildId: build.id, changedCopy: undefined });
     } else if (v.verdict === 'reproduced') {
-      const at = v.crash.at!;
+      const at = v.crash.at;
       findingId = store.addFinding({
         author: actorLabel(actor), kind: 'crash', status: 'needs_review', leadId, requestIds: [],
         title: titleOf(v.crash),
@@ -153,7 +154,7 @@ export function registerNative(e: Engine) {
       });
       en.placeFinding(findingId, [], leadId, actor);
       // One found without an area still gets its place in the code, so it can be dug into.
-      if (!leadId) { const id = store.getFinding(findingId)?.leadId; if (id) store.addArea({ leadId: id, source: build.source, file: at.file!.replace(/^\/src\//, ''), fn: at.fn.replace(/\(.*$/, ''), reach: '', priority: 'high' }); }
+      if (!leadId && at) { const id = store.getFinding(findingId)?.leadId; if (id) store.addArea({ leadId: id, source: build.source, file: at.file!.replace(/^\/src\//, ''), fn: at.fn.replace(/\(.*$/, ''), reach: '', priority: 'high' }); }
     }
     if (findingId) store.setCrashFinding(crashId, findingId);
     en.changed('findings', 'access', 'leads');
@@ -200,7 +201,7 @@ export function registerNative(e: Engine) {
   e.define({
     name: 'native.script', tool: 'native', effect: 'compute', hidden: noSource,
     schema: z.object({
-      script: z.string().min(1).max(200_000).describe('A bash script. It starts in a folder with your files. Python 3, clang and what the build installed are there. /tmp is writable. What it leaves in /tmp/out is given back.'),
+      script: z.string().min(1).max(200_000).describe('A bash script. It starts in a folder with your files. Python 3, clang and what the build installed are there. /tmp is writable, /src is not: copy what you want to change. What it leaves in /tmp/out is given back.'),
       files: z.array(z.object({ name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,80}$/), base64: z.string().max(MAX_INPUT * 1.4) })).max(50).default([]),
       buildId: z.number().int().optional().describe('Default: the latest build that worked.'), source: z.string().optional(),
       seconds: z.number().int().min(1).max(300).default(60),
@@ -251,6 +252,10 @@ export function registerNative(e: Engine) {
           if (roundId) store.countReplay(roundId);
           const calm = base.runs.every((r) => !r.spent && !r.crash) && top(base.runs, 'seconds') < limits.replaySeconds / 4 && top(base.runs, 'peakMb') < limits.memoryMb / 4;
           const area = ctx.leadId ? store.getArea(ctx.leadId) : null;
+          // Without an area nobody said what is measured, so only inputs measured together, or the same one again, count as one problem.
+          const used = all.slice(1).filter((x) => x.runs.every((r) => r.spent)).map((x) => createHash('sha256').update(x.data).digest('hex').slice(0, 16));
+          const seen = store.listCrashes().filter((c) => c.source === build.source && c.verdict === 'reproduced' && c.key.startsWith('used-up|')).map((c) => c.key.split('|').at(-1)!).find((k) => k.split(',').some((h) => used.includes(h)));
+          const causeOf = seen ?? used.join(',');
           const rows = all.map((x, n) => {
             const spent = x.runs[0].spent, row = { name: x.name, bytes: x.data.length, seconds: Number(top(x.runs, 'seconds').toFixed(2)), peakMb: top(x.runs, 'peakMb'), exitCode: x.runs[0].exitCode, usedUp: x.runs.every((r) => r.spent === spent) ? spent : null, crashed: x.runs.some((r) => r.crash && !r.spent) };
             // More input takes longer everywhere. It has to cost far more than its size explains.
@@ -259,7 +264,7 @@ export function registerNative(e: Engine) {
             const what = row.usedUp === 'time' ? `more than ${limits.replaySeconds} seconds` : `all of its ${limits.memoryMb} MB of memory`;
             const why = `${row.bytes.toLocaleString('en')} bytes of input used up ${what} in 3 of 3 clean runs. An ordinary input of ${base.data.length.toLocaleString('en')} bytes took ${top(base.runs, 'seconds').toFixed(2)} seconds and ${top(base.runs, 'peakMb')} MB.`;
             const trace = [...all.map((y) => `${y.name}: ${y.data.length} bytes, ${top(y.runs, 'seconds').toFixed(2)} s, ${top(y.runs, 'peakMb')} MB`), '', x.runs[0].output.trim().slice(-4000)].join('\n');
-            const own = x.runs[0].crash, crash: Crash = { type: row.usedUp === 'time' ? 'timeout' : 'out-of-memory', access: null, frames: own?.frames ?? [], at: own?.at ? original(build.altered, own.at) : null, where: own?.where ?? 'unknown', resource: true, key: `used-up|${row.usedUp}|${p.program}|${area?.fn ?? area?.file ?? ''}`, trace };
+            const own = x.runs[0].crash, crash: Crash = { type: row.usedUp === 'time' ? 'timeout' : 'out-of-memory', access: null, frames: own?.frames ?? [], at: own?.at ? original(build.altered, own.at) : null, where: own?.where ?? 'unknown', resource: true, key: `used-up|${row.usedUp}|${p.program}|${area ? area.fn ?? area.file : causeOf}`, trace };
             const same = store.listCrashes().find((c) => c.key === crash.key && c.source === build.source && c.verdict === 'reproduced');
             const crashId = store.addCrash({ author: actorLabel(actor), source: build.source, buildId: build.id, program: p.program, input: x.data, crash, verdict: 'reproduced', why, runs: 3, leadId: ctx.leadId, roundId });
             let findingId = same?.findingId ?? null;
@@ -275,7 +280,7 @@ export function registerNative(e: Engine) {
             return { ...row, crashId, findingId };
           });
           en.changed('findings', 'access', 'leads');
-          return { result: { limits: { seconds: limits.replaySeconds, memoryMb: limits.memoryMb }, inputs: rows, note: calm ? 'These programs are built to find memory errors, which makes them slower and larger. Compare the rows with each other, not with a normal build.' : 'The first input is no ordinary one: it crashed or needed a lot itself, so nothing was recorded. Put a plain valid input first.' }, detail: `${rows.length} inputs measured` };
+          return { result: { limits: { seconds: limits.replaySeconds, memoryMb: limits.memoryMb }, inputs: rows, note: calm ? 'Compare the rows with each other. A program built to find memory errors is several times slower and larger than a normal one.' : 'The first input is no ordinary one: it crashed or needed a lot itself, so nothing was recorded. Put a plain valid input first.' }, detail: `${rows.length} inputs measured` };
         };
       }).then((done) => done());
     },
@@ -471,7 +476,7 @@ export const describe = (type: string, access: string | null) => {
 /** What a run ran out of, if anything. */
 const spentOf = (r: Measured, crash: Crash | null, l: NativeLimits): 'time' | 'memory' | null => (r.timedOut || crash?.type === 'timeout' ? 'time' : /^(out-of-memory|allocation-size-too-big|calloc-overflow)$/.test(crash?.type ?? '') || (r.exitCode === -9 && r.peakMb > l.memoryMb / 2) || r.peakMb >= l.memoryMb * 0.9 ? 'memory' : null);
 const UNCONFIRMED = ' Not confirmed: somebody has to check that real outside input can reach it, and that the test program uses the code correctly.';
-const titleOf = (c: Crash) => `${describe(c.type, c.access)}: ${c.at!.fn.replace(/\(.*$/, '')} in ${c.at!.file!.replace(/^\/src\//, '')}:${c.at!.line}`;
+const titleOf = (c: Crash) => (!c.at && c.inLibrary ? `${describe(c.type, c.access)}: ${c.inLibrary.fn.replace(/\(.*$/, '')} in the library ${c.inLibrary.lib}` : `${describe(c.type, c.access)}: ${c.at!.fn.replace(/\(.*$/, '')} in ${c.at!.file!.replace(/^\/src\//, '')}:${c.at!.line}`);
 
 /** A file, or the files directly in a folder, to start fuzzing from. */
 function readSeeds(root: SourceRoot, rel: string): Buffer[] {
