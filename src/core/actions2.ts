@@ -10,7 +10,7 @@ import { CHECKS, conditionsOf, coverageOf, unfinishedWork } from './coverage.js'
 import { rateLimitWait } from './rawSender.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { countFiles, readFile, search, sourceName, tree, type SourceRoot } from './source.js';
+import { countFiles, partsNotThere, readFile, search, sourceName, tree, type SourceRoot } from './source.js';
 
 const targetSchema = z.object({ scheme: z.enum(['http', 'https']), host: z.string().min(1), port: z.number().int().min(1).max(65535) });
 const none = z.object({});
@@ -48,7 +48,7 @@ export function registerMoreActions(e: Engine) {
   e.define({
     name: 'source.list', tool: 'source', effect: 'read', schema: z.object({}),
     description: 'The source code the tester added for this target, if any, with a file count for each. Check this at the start of a task: with source you can read the routes and the authorization checks instead of guessing.',
-    run: () => ({ result: roots().map((r) => ({ name: r.name, origin: r.origin, files: fs.existsSync(r.path) ? countFiles(r) : 0, missing: !fs.existsSync(r.path) })) }),
+    run: () => ({ result: roots().map((r) => ({ name: r.name, origin: r.origin, files: fs.existsSync(r.path) ? countFiles(r) : 0, missing: !fs.existsSync(r.path), ...(partsNotThere(r).length ? { partsNotThere: partsNotThere(r) } : {}) })) }),
   });
   e.define({
     name: 'source.tree', tool: 'source', effect: 'read',

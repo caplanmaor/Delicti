@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import type { Engine } from './engine.js';
-import { inside, SECRET_FILE, type SourceRoot } from './source.js';
+import { inside, partsNotThere, SECRET_FILE, type SourceRoot } from './source.js';
 import type { Finding } from './types.js';
 
 /** What is already known about a project before anybody reads its code: past fixes, fixes in other branches, open reports and advisories. */
@@ -180,6 +180,8 @@ export async function gather(root: SourceRoot, online: boolean, get: Get = web):
   let mine: Awaited<ReturnType<typeof local>> = { head: '', commits: 0, version: null, items: [], origin: null };
   try { mine = await local(root, notes); } catch (err) { notes.push(`No git history: ${(err as Error).message}`); }
   const repo = repoOf(root.origin) ?? repoOf(mine.origin);
+  const parts = partsNotThere(root);
+  if (parts.length) notes.push(`Parts of this project are kept in other repositories and are not in this copy: ${parts.map((p) => `${p.folder}${p.from ? ` (${p.from})` : ''}`).join(', ')}. Problems in them are not found here, and a build may need them. If you trust those addresses, get them with: git -C "${root.path}" submodule update --init`);
   if (!online) notes.push('Looking things up online is turned off for this project.');
   const far = !repo ? { online: 'no address' as const, items: [] } : online ? await remote(repo, known, notes, get) : { online: 'off' as const, items: [] };
   if (!repo) notes.push('There is no GitHub address, so issues and advisories were not looked up.');

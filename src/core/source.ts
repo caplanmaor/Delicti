@@ -25,7 +25,7 @@ export function sourceName(from: string): string {
 
 /**
  * Copies a public GitHub repository into Delicti's own folder, with its history: past fixes say where to look. Nothing in it is built or run.
- * No submodules, no symlinks, and no prompt for credentials: a private repository fails instead of asking.
+ * No submodules, since the project itself says where they come from (partsNotThere names them), no symlinks, and no prompt for credentials: a private repository fails instead of asking.
  */
 export async function cloneSource(url: string, dataDir: string): Promise<{ path: string; origin: string; fresh: boolean }> {
   const origin = url.trim().replace(/\/$/, '');
@@ -43,6 +43,17 @@ export async function cloneSource(url: string, dataDir: string): Promise<{ path:
     fs.renameSync(part, dest);
   } catch (err) { fs.rmSync(part, { recursive: true, force: true }); throw err; }
   return { path: dest, origin, fresh: true };
+}
+
+/** Code the project keeps in other repositories (git submodules) that is not in this folder. A build often needs it, and bugs in it count too. */
+export function partsNotThere(root: SourceRoot): { folder: string; from: string }[] {
+  let text: string;
+  try { text = fs.readFileSync(inside(root, '.gitmodules'), 'utf8'); } catch { return []; }
+  return text.split(/^\s*\[submodule/m).slice(1).flatMap((s) => {
+    const folder = /^\s*path\s*=\s*(.+?)\s*$/m.exec(s)?.[1], from = /^\s*url\s*=\s*(.+?)\s*$/m.exec(s)?.[1] ?? '';
+    if (!folder || folder.split('/').includes('..')) return [];
+    try { return fs.readdirSync(inside(root, folder)).length ? [] : [{ folder, from }]; } catch { return [{ folder, from }]; }
+  }).slice(0, 50);
 }
 
 /** Resolves a path inside a root, following links, and refuses anything that ends up outside it. */

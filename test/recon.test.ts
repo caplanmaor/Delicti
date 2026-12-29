@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { gather, maybeKnown, placesIn, placesOf, reconOf, repoOf } from '../src/core/recon.js';
 import { Engine, TESTER } from '../src/core/index.js';
+import { partsNotThere } from '../src/core/source.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-recon-')), dir = path.join(tmp, 'lib');
 const git = (...a: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...a], { encoding: 'utf8' });
@@ -84,6 +85,13 @@ describe('what is already known about a project', () => {
       const shown = (await e.dispatch(TESTER, 'recon.show', { ref: reconOf(e, 'lib')!.items.find((i) => i.kind === 'fix')!.ref })).result as any;
       expect(shown.change).toContain('+int other_thing');
     } finally { e.store.close?.(); }
+  });
+  it('names the parts that live in other repositories and are not here', () => {
+    const at = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-parts-'));
+    fs.mkdirSync(path.join(at, 'extern/web'), { recursive: true }); fs.mkdirSync(path.join(at, 'extern/json')); fs.writeFileSync(path.join(at, 'extern/json/a.c'), '');
+    fs.writeFileSync(path.join(at, '.gitmodules'), '[submodule "web"]\n\tpath = extern/web\n\turl = https://github.com/a/web.git\n[submodule "json"]\n\tpath = extern/json\n\turl = x\n[submodule "out"]\n\tpath = ../..\n');
+    expect(partsNotThere({ name: 'x', path: at, origin: null }).map((p) => p.folder)).toEqual(['extern/web']);
+    fs.rmSync(at, { recursive: true });
   });
   it('reads addresses and patches', () => {
     for (const u of ['https://github.com/a/b', 'https://github.com/a/b.git', 'git@github.com:a/b.git', 'ssh://git@github.com/a/b']) expect(repoOf(u)).toBe('a/b');

@@ -74,7 +74,7 @@ async function main() {
 
   engine.on('event', (event: { type: string; topics?: string[] }) => {
     if (event.type === 'changed' && event.topics?.some((t) => t === 'scope' || t === 'source')) { projects.note(targetOf()); nameProject(); event.topics.push('projects'); }
-    win?.webContents.send('event', event);
+    if (win && !win.isDestroyed()) win.webContents.send('event', event);
   });
 
   // The interface is one more caller of the action layer, always as the tester.
@@ -143,12 +143,14 @@ async function main() {
   else await win.loadFile(path.join(here, '../renderer/index.html'));
 
   app.on('window-all-closed', () => app.quit());
-  let ended = false;
+  let ending = false, ended = false;
   app.on('before-quit', (ev) => {
-    void proxy.stop(); void mcp.stop(); void callbacks.stop();
     if (ended) return;
+    // Containers go on running without Delicti, so they are ended first.
     ev.preventDefault();
-    void engine.endJobs().finally(() => { ended = true; app.quit(); });
+    if (ending) return;
+    ending = true;
+    void Promise.allSettled([proxy.stop(), mcp.stop(), callbacks.stop(), engine.endJobs()].map((p) => Promise.race([p, new Promise((r) => setTimeout(r, 20_000))]))).then(() => { ended = true; app.quit(); });
   });
 }
 
