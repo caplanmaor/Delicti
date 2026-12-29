@@ -1,5 +1,5 @@
 /** Reads what a sanitizer or the system says when a program crashes. Fixed rules only: nothing here asks a model. */
-export interface Frame { fn: string; file: string | null; line: number | null }
+export interface Frame { fn: string; file: string | null; line: number | null; /** Set when the build changed this file, or it is a changed copy. `file` and `line` are then the original's. */ copy?: string }
 export interface Crash {
   /** Such as heap-buffer-overflow, or "signal SEGV" when no sanitizer spoke. */
   type: string;
@@ -65,15 +65,19 @@ export function parseCrash(output: string, exitCode: number | null): Crash | nul
   return { type, access, frames, at, where, resource, key: [type, access ?? '-', ...own].join('|'), trace: trace.slice(0, 12_000) };
 }
 
+/** The changed file a crash went through, if any. Such a crash may come from the change. */
+export const changedIn = (c: Crash) => c.frames.find((f) => f.copy)?.copy ?? null;
+
 export interface Verdict { verdict: 'reproduced' | 'test-program' | 'unplaced' | 'resource' | 'unstable' | 'no-crash'; why: string; crash: Crash | null }
 
 /** What several runs of the same input together show. Only the same crash every time, inside the project, counts as reproduced. */
 export function judgeRuns(runs: (Crash | null)[]): Verdict {
+  const place = (at: Frame) => `${at.fn} (${at.file!.slice(PROJECT_DIR.length)}:${at.line})`;
   const hits = runs.filter((r): r is Crash => !!r), crash = hits[0] ?? null;
   if (!crash) return { verdict: 'no-crash', why: `It did not crash in ${runs.length} runs.`, crash: null };
   if (hits.length < runs.length || new Set(hits.map((h) => h.key)).size > 1) return { verdict: 'unstable', why: hits.length < runs.length ? `It crashed in ${hits.length} of ${runs.length} runs.` : 'It crashed every time, but not in the same place.', crash };
   if (crash.resource) return { verdict: 'resource', why: 'It used up its memory or time. That is a limit being reached, not a memory error.', crash };
   if (crash.where === 'test-program') return { verdict: 'test-program', why: `The crash is in the test program itself (${crash.at!.file}:${crash.at!.line}), so it says nothing about the project.`, crash };
   if (crash.where === 'unknown') return { verdict: 'unplaced', why: 'It crashes every time, but the trace does not show where. Build with -g and the given CFLAGS, then replay it.', crash };
-  return { verdict: 'reproduced', why: `The same crash in ${runs.length} of ${runs.length} clean runs, in ${crash.at!.fn} (${crash.at!.file!.slice(PROJECT_DIR.length)}:${crash.at!.line}).`, crash };
+  return { verdict: 'reproduced', why: `The same crash in ${runs.length} of ${runs.length} clean runs, in ${place(crash.at!)}.`, crash };
 }

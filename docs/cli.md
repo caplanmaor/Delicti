@@ -58,11 +58,21 @@ delicti research
 - `research` shows every area, the source files nobody has looked at, and which areas are worth another look, such as one that was closed although fuzzing never reached it. `research 1` shows every round on area 1.
 - `looked` takes files off the list that need no research.
 
+Up to three builds and runs go on at once, depending on your computer, and more wait their turn. To look past a bug you already found, let the build script correct it in a copy of the file and build a second test program from that copy. Delicti recognises the copy, and counts what is seen in it for the original file.
+
 You and an agent can use these on the same project. Agents should read `delicti guide code` first.
 
 ### Crashes
 
 `replay` runs the input five times, each time in a new container with no network. A crash that is the same every time and inside the project's code becomes a finding that needs review. It is confirmed only when you say so, with `delicti approve crash <finding id>`, after checking that real outside input can reach the code and that the test program uses it correctly.
+
+```sh
+delicti same 1 2 3 --why "The length is never checked" --fixed parse_fixed
+delicti opinion 1 "Reached by any client. Compare len with the buffer size first." --severity high --not-known "Issues and changelog"
+```
+
+- `same` puts crashes with one cause under one finding. With `--fixed`, Delicti runs their inputs on the program that holds the fix, and none may crash. `delicti approve split <crash id>` takes one out again.
+- `opinion` says how the crash is reached, how serious it is and whether it is already public (`--known <link>`). It goes in the report as the agent's words. It never confirms anything.
 
 Delicti keeps the last three builds of each project as Docker images, and its compilers as `delicti-native`. To remove them all: `docker image prune -a --filter label=dev.delicti=1`.
 

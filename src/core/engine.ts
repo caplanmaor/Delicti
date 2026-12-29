@@ -84,7 +84,7 @@ export class Engine extends EventEmitter {
   /** Bulk attacks in flight, so they can be stopped. */
   readonly running = new Map<number, { cancelled: boolean }>();
   /** The container work in flight. One at a time: each may use all the memory and processors it is allowed. */
-  private job: { what: string; stop: AbortController } | null = null;
+  private jobs = new Set<{ what: string; stop: AbortController; atMost: number; go: (() => void) | null }>();
 
   constructor(dbPath: string) {
     super();
@@ -102,7 +102,7 @@ export class Engine extends EventEmitter {
   open(dbPath: string) {
     for (const r of this.running.values()) r.cancelled = true;
     this.running.clear();
-    this.job?.stop.abort();
+    this.stopJobs();
     this.store.close();
     this.store = new Store(dbPath);
     this.redactor = new Redactor(this.store);
@@ -114,29 +114,40 @@ export class Engine extends EventEmitter {
   define<S extends z.ZodType>(def: ActionDef<S>) { this.actions.set(def.name, def as unknown as ActionDef); }
 
   get task(): TaskState { return this.store.kvGet('task', DEFAULT_TASK); }
-  set task(t: TaskState) { if (t.takenOver) this.job?.stop.abort(); this.store.kvSet('task', t); this.changed('task'); }
-  get computing(): string | null { return this.job?.what ?? null; }
+  set task(t: TaskState) { if (t.takenOver) this.stopJobs(); this.store.kvSet('task', t); this.changed('task'); }
+  private stopJobs() { for (const j of this.jobs) { j.stop.abort(); j.go?.(); } }
+  /** Jobs that wait for a free place. */
+  get queued(): number { return [...this.jobs].filter((j) => j.go).length; }
   get nativeLimits(): NativeLimits { return nativeLimitsOf(this.store.kvGet<Partial<NativeLimits>>('native.limits', {})); }
   /**
-   * The only path from an action to a container. Enforces one job at a time and the total time for this project, counts what was used,
+   * The only path from an action to a container. Enforces how many run at once, in order of arrival, and the total time for this project, counts what was used,
    * and hands over the limits each container gets. The work returns a function that writes its result, which is called only
    * if the same project is still open.
    */
   async compute<T>(what: string, atMostMinutes: number, work: (signal: AbortSignal, limits: NativeLimits) => Promise<() => T>): Promise<() => T> {
-    if (this.job) throw new BlockedError(`${this.job.what} is still running. Wait for it to end.`);
-    const limits = this.nativeLimits, used = this.store.kvGet('native.usedMinutes', 0);
+    const limits = this.nativeLimits, store = this.store, used = store.kvGet('native.usedMinutes', 0) + [...this.jobs].reduce((s, j) => s + j.atMost, 0);
     if (used + atMostMinutes > limits.totalMinutes) throw new BlockedError(`This could take ${Math.ceil(atMostMinutes)} minutes, and ${Math.max(0, Math.floor(limits.totalMinutes - used))} of the ${limits.totalMinutes} allowed for this project are left. Only the tester can raise that.`);
-    const job = { what, stop: new AbortController() }, store = this.store, t0 = Date.now();
-    this.job = job;
+    if (this.queued >= 20) throw new BlockedError('20 builds and runs are waiting already. Wait for some to end.');
+    const job = { what, stop: new AbortController(), atMost: atMostMinutes, go: null as (() => void) | null };
+    let t0 = Date.now();
+    const wait = [...this.jobs].filter((j) => !j.go).length >= limits.parallel;
+    this.jobs.add(job);
     try {
+      if (wait) await new Promise<void>((r) => { job.go = r; });
+      job.go = null; t0 = Date.now();
+      if (job.stop.signal.aborted) throw new BlockedError('It was stopped.');
       const done = await work(job.stop.signal, limits);
       if (store !== this.store) throw new BlockedError('Another project was opened, so the result was dropped.');
       return done;
     } finally {
-      this.job = null;
-      if (store === this.store) try { store.kvSet('native.usedMinutes', used + (Date.now() - t0) / 60_000); } catch { /* closed */ }
+      this.jobs.delete(job);
+      if (store === this.store) try { store.kvSet('native.usedMinutes', store.kvGet('native.usedMinutes', 0) + (Date.now() - t0) / 60_000); } catch { /* closed */ }
+      const next = [...this.jobs].find((j) => j.go);
+      if (next && [...this.jobs].filter((j) => !j.go).length < this.nativeLimitsNow()) { const go = next.go!; next.go = null; go(); }
     }
   }
+  /** How many may run at once, also while the project is being closed. */
+  private nativeLimitsNow(): number { try { return this.nativeLimits.parallel; } catch { return 1; } }
   get scope(): Scope { return this.store.kvGet<Scope>('scope', { include: [], exclude: [] }); }
   get sensitive(): string[] { return this.store.kvGet<string[]>('sensitive', []); }
   get identities(): Record<string, Identity> { return this.store.kvGet('identities', {}); }
@@ -432,5 +443,5 @@ export class Engine extends EventEmitter {
     this.changed('access');
   }
 
-  close() { this.job?.stop.abort(); this.store.close(); }
+  close() { this.stopJobs(); this.store.close(); }
 }

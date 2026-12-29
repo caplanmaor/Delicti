@@ -1,4 +1,5 @@
 // The delicti command. An agent or a person uses it to test an app from a terminal, without the desktop app.
+import { severityOf } from '../core/severity.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -52,6 +53,10 @@ C and C++ code (needs Docker)
   end <area> --learned <text> --untried <text>      end the round    --read <files, with commas>  --close
   looked <files or folders> --note <why>            nothing in these needs research
   crashes [id]           what crashed      --save <file>  the input that did it
+  opinion <finding> "<how it is reached, and the fix>"   --severity critical|high|medium|low
+      --known <link>     it is already public      --not-known <where you looked>
+  same <finding> <other findings> --why <text>      crashes with one cause become one finding
+      --fixed <program>  check that a fix stops them all    --crash <id>  a crash that has no finding
 
 Everything else
   guide                  how to test with Delicti. Agents: read this first
@@ -66,7 +71,8 @@ For a person, in a terminal of their own
   approve <address> [--days 1]      allow a target that is not on this computer
       --ci               print an approval for CI instead
   approve request <id>   let one waiting request through      approve requests <number>   raise the request limit
-  approve crash <finding id>        confirm a reproduced crash after checking it      --reject <why>
+  approve crash <finding id>        confirm a reproduced crash after checking it      --severity <level>  --reject <why>
+  approve split <crash id>          take a crash out of a finding it was grouped under
   approve change-others  let agents change records they did not create
 
 Exit codes: 0 done, 1 failed, 2 wrong use, 3 a person has to act, 4 findings (run only).
@@ -265,7 +271,7 @@ ${RESEARCH_GUIDE}`;
 const ONLY_AI = /^- (AI features|WebSockets):/;
 
 async function approve(args: string[]) {
-  const { values: v, positionals: [what, id] } = parse(args, { days: { type: 'string' }, ci: { type: 'boolean' }, reject: { type: 'string' } });
+  const { values: v, positionals: [what, id] } = parse(args, { days: { type: 'string' }, ci: { type: 'boolean' }, reject: { type: 'string' }, severity: { type: 'string' } });
   if (!what) throw new UsageError('approve <address>');
   if (what === 'request') {
     const n = int(id, 'The request number');
@@ -276,9 +282,14 @@ async function approve(args: string[]) {
     say(`Request ${n} is allowed once.`);
   } else if (what === 'crash') {
     const n = int(id, 'The finding number'), f = need<any>(await c.call('findings_get', { id: n }));
-    await confirm(v.reject !== undefined ? `Reject finding ${n}: ${f.title}\nBecause: ${v.reject}` : `Finding ${n}: ${f.title}\n${plain(f.evidence?.trace ?? '')}\n\nOnly confirm it if you checked both:\n- real outside input can reach this code\n- the test program uses the code the way it is meant to be used`, v.reject !== undefined ? 'reject' : 'confirmed');
-    await c.control('reviewCrash', { findingId: n, reject: v.reject });
+    await confirm(v.reject !== undefined ? `Reject finding ${n}: ${f.title}\nBecause: ${v.reject}` : `Finding ${n}: ${f.title}\n${plain(f.evidence?.trace ?? '')}\n${f.agentOpinion ? `\n${plain(f.agentOpinion)}\n` : ''}${f.evidence?.changedCopy ? `\nThis was only seen in ${plain(f.evidence.changedCopy)}, which the build changed.\n` : ''}${(f.evidence?.sameCause ?? []).length ? `\nThis also covers these, which the agent says have the same cause:\n${f.evidence.sameCause.map((s: any) => `- crash ${s.crashId}, ${plain(s.title)}: ${plain(s.why)} ${plain(s.checked)}`).join('\n')}\n` : ''}Severity: ${v.severity ?? severityOf(f)}\n\nOnly confirm it if you checked both:\n- real outside input can reach this code\n- the test program uses the code the way it is meant to be used`, v.reject !== undefined ? 'reject' : 'confirmed');
+    await c.control('reviewCrash', { findingId: n, reject: v.reject, severity: v.severity });
     say(v.reject !== undefined ? `Finding ${n} is rejected.` : `Finding ${n} is confirmed.`);
+  } else if (what === 'split') {
+    const n = int(id, 'The crash number');
+    await confirm(`Take crash ${n} out of the finding it was put under. It becomes a finding of its own.`, 'split');
+    await c.control('splitCrash', { crashId: n });
+    say(`Crash ${n} stands on its own again. See: findings`);
   } else if (what === 'requests') {
     const n = int(id, 'The number of requests');
     await confirm(`Agents may send up to ${n} requests in this test, counting those already sent.`, String(n));
@@ -310,7 +321,7 @@ async function openApp() {
 }
 
 const forArea = (v: { area?: string; lead?: string }) => (v.area || v.lead ? { leadId: int(v.area ?? v.lead, v.area ? '--area' : '--lead') } : {});
-const reachedLine = (r: any) => (!r ? 'not measured by any run yet' : `${r.covered} of ${r.total} parts reached${r.unreached.length ? `. Not reached: ${lines(r.unreached)}` : ''}`);
+const reachedLine = (r: any, crashedIn?: number | null) => (crashedIn && !r?.covered ? `reached by the input of crash ${crashedIn}. How much is not measured, because it ended there` : !r ? 'not measured by any run yet' : `${r.covered} of ${r.total} parts reached${r.copy ? ', in a changed copy' : ''}${r.unreached.length ? `. Not reached: ${lines(r.unreached)}` : ''}`);
 const placeOf = (a: any) => `${a.file}${a.fn ? `:${a.fn}` : ''}`;
 const ranLine = (r: any) => [r.fuzzRuns ? `${r.minutes} min fuzzed` : '', r.replays ? `${plural(r.replays, 'input')} replayed` : ''].filter(Boolean).join(', ');
 
@@ -320,7 +331,7 @@ async function research(id?: string) {
     say(`Area ${a.id}: ${a.title}\n${placeOf(a)}, ${a.priority} priority, ${a.state}${from ? `. Branched from area ${from.id} (${from.title})` : ''}`);
     say(`Outside input gets here: ${a.reach || 'not known yet'}`);
     if (note) say(note);
-    say(`${a.fn ?? a.file}: ${reachedLine(a.reached)}`);
+    say(`${a.fn ?? a.file}: ${reachedLine(a.reached, a.crashedIn)}`);
     for (const f of a.findings) say(`Finding ${f.id}, ${f.status === 'confirmed' ? 'confirmed' : 'needs review'}: ${f.title}`);
     for (const r of rounds) {
       say(`\nRound ${r.n}${r.ended === null ? ', open' : r.closed ? ', closed the area' : ''} (${r.author.replace(/^agent:/, '')}, ${new Date(r.ts).toLocaleString('sv').slice(0, 16)})\n  Question: ${r.question}`);
@@ -341,7 +352,7 @@ async function research(id?: string) {
   const show = (a: any, depth: number) => {
     const pad = '  '.repeat(depth);
     say(`${pad}#${a.id}  ${a.title}  [${a.state}${a.priority === 'medium' ? '' : `, ${a.priority} priority`}]`);
-    say(`${pad}    ${[placeOf(a), plural(a.rounds, 'round'), ranLine(a.ran), a.reached ? `${a.reached.covered} of ${a.reached.total} parts reached` : ''].filter(Boolean).join(' | ')}`);
+    say(`${pad}    ${[placeOf(a), plural(a.rounds, 'round'), ranLine(a.ran), a.reached?.covered || (a.reached && !a.crashedIn) ? `${a.reached.covered} of ${a.reached.total} parts reached${a.reached.copy ? ', in a changed copy' : ''}` : a.crashedIn ? `reached by crash ${a.crashedIn}` : ''].filter(Boolean).join(' | ')}`);
     for (const f of a.findings) say(`${pad}    FINDING ${f.id}, ${f.status === 'confirmed' ? 'confirmed' : 'needs review'}: ${f.title}`);
     if (a.open) say(`${pad}    round ${a.open.n}: ${a.open.question}`);
     else if (a.learned) say(`${pad}    learned: ${a.learned.length > 160 ? `${a.learned.slice(0, 160)}...` : a.learned}`);
@@ -413,6 +424,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     if (!fs.existsSync(file)) throw new UsageError(`There is no file ${file}.`);
     const r = need(await c.call('native_replay', { program, base64: fs.readFileSync(file).toString('base64'), reason: v.reason ?? `Replay ${path.basename(file)}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...(v.runs ? { runs: int(v.runs, '--runs') } : {}), ...forArea(v) }));
     say(`${r.verdict === 'reproduced' ? 'CRASH REPRODUCED, needs review' : r.verdict === 'no-crash' ? 'No crash' : `Not counted (${r.verdict})`}. ${r.why}${r.crashId ? `\nCrash ${r.crashId}${r.findingId ? `, finding ${r.findingId}` : ''}\n\n${r.trace}` : r.output ? `\n\n${r.output}` : ''}`);
+    if (r.area) say(`${r.area.function ?? r.area.file}: ${reachedLine(r.area.reached, r.area.crashedIn)}`);
   },
   async fuzz(args) {
     const { values: v, positionals: [program] } = parse(args, { minutes: { type: 'string' }, seeds: { type: 'string', multiple: true }, build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' } });
@@ -426,7 +438,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
       if (f.stats) say(`  ${f.stats.seconds}s: ${f.stats.runs.toLocaleString('en')} inputs tried, ${f.stats.perSecond.toLocaleString('en')} a second, ${f.stats.reached} places reached, ${plural(f.stats.crashes, 'crash').replace(/crashs$/, 'crashes')}`);
       if (f.status === 'running') continue;
       say(`${f.log ? `${f.log}\n` : ''}\n${f.status === 'done' ? 'Done.' : 'Failed.'} ${f.why}`);
-      if (f.area) say(`${f.area.function ?? f.area.file}: ${reachedLine(f.area.reached)}`);
+      if (f.area) say(`${f.area.function ?? f.area.file}: ${reachedLine(f.area.reached, f.area.crashedIn)}`);
       if (f.functions) {
         say(`Functions of the project that ran: ${f.functions.ran} of ${f.functions.total}.`);
         for (const x of f.functions.partly.slice(0, 8)) say(`  ${x.reached} parts of ${x.function}. Not reached: ${lines(x.linesNotReached)}`);
@@ -435,6 +447,19 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
       for (const x of f.crashes) say(`  crash ${x.id}  ${x.verdict}  ${x.type}${x.at ? ` in ${x.at.fn} (${x.at.file}:${x.at.line})` : ''}${x.findingId ? `, finding ${x.findingId}` : ''}`);
       return f.status === 'done' ? 0 : 1;
     }
+  },
+  async opinion(args) {
+    const { values: v, positionals: [id, text] } = parse(args, { severity: { type: 'string' }, known: { type: 'string' }, 'not-known': { type: 'string' } });
+    if (!text && !v.severity && !v.known && !v['not-known']) throw new UsageError('opinion <finding> "<how it is reached, and the fix>" --severity high --known <link> or --not-known <where you looked>');
+    if (v.known && v['not-known']) throw new UsageError('Give --known or --not-known, not both.');
+    need(await c.call('findings_setOpinion', { id: int(id, 'The finding number'), ...(text ? { opinion: await value(text) } : {}), ...(v.severity ? { severity: v.severity } : {}), ...(v.known ? { known: { state: 'public', where: v.known } } : v['not-known'] ? { known: { state: 'not-found', where: v['not-known'] } } : {}), reason: 'What I make of this finding' }));
+    say(`Saved with finding ${id}. It stays an opinion: only proof or the tester changes the finding.`);
+  },
+  async same(args) {
+    const { values: v, positionals: [keep, ...rest] } = parse(args, { why: { type: 'string' }, fixed: { type: 'string' }, build: { type: 'string' }, crash: { type: 'string', multiple: true } });
+    if (!keep || !v.why || (!rest.length && !v.crash)) throw new UsageError('same <finding to keep> <other findings> --why "<the one mistake behind them>" [--fixed <program with the fix>] [--crash <id>]');
+    const r = need(await c.call('native_sameCause', { findingId: int(keep, 'The finding number'), findings: rest.map((x) => int(x, 'A finding number')), crashes: ((v.crash ?? []) as string[]).map((x) => int(x, '--crash')), why: await value(v.why), ...(v.fixed ? { fixedProgram: v.fixed } : {}), ...(v.build ? { buildId: int(v.build, '--build') } : {}), reason: v.why.slice(0, 300) }));
+    say(`Finding ${r.findingId} now also covers ${plural(r.crashes.length, 'crash').replace(/crashs$/, 'crashes')}. ${r.checked}`);
   },
   research: (args) => research(parse(args, {}).positionals[0]),
   area(args) { const { values: v, positionals: [title] } = parse(args, AREA); return addArea(title, v); },
@@ -452,7 +477,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     const { values: v, positionals: [id] } = parse(args, { learned: { type: 'string' }, untried: { type: 'string' }, read: { type: 'string', multiple: true }, close: { type: 'boolean' } });
     if (!v.learned || !v.untried) throw new UsageError('end <area> --learned "<what it showed>" --untried "<what was not tried>" --read src/parser.c:40-90 [--close]');
     const r = need(await c.call('research_end', { id: int(id, 'The area number'), learned: await value(v.learned), untried: await value(v.untried), read: (v.read ?? []).flatMap((x) => x.split(',')).map((x) => x.trim()).filter(Boolean), close: !!v.close, reason: 'End the round' }));
-    say(`Round ${r.round} on area ${r.area} is ended${r.state === 'closed' ? ', and the area is closed' : ''}. In all: ${ranLine(r.ran) || 'nothing was run'}. ${r.reached ? reachedLine(r.reached) : 'How much was reached is not measured yet'}.`);
+    say(`Round ${r.round} on area ${r.area} is ended${r.state === 'closed' ? ', and the area is closed' : ''}. In all: ${ranLine(r.ran) || 'nothing was run'}. ${r.reached || r.crashedIn ? reachedLine(r.reached, r.crashedIn) : 'How much was reached is not measured yet'}.`);
     if (r.again.length) say(`Worth another look: ${r.again.join('; ')}.`);
   },
   async looked(args) {

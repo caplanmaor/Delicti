@@ -5,16 +5,17 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SourceRoot } from '../source.js';
 import { SECRET_FILE } from '../source.js';
+import { Copies, type Altered } from './copies.js';
 import type { Program } from './recipe.js';
 
-export interface NativeLimits { memoryMb: number; cpus: number; diskMb: number; buildMinutes: number; replaySeconds: number; totalMinutes: number }
-export const DEFAULT_NATIVE_LIMITS: NativeLimits = { memoryMb: 2048, cpus: 2, diskMb: 4000, buildMinutes: 15, replaySeconds: 20, totalMinutes: 120 };
+export interface NativeLimits { memoryMb: number; cpus: number; diskMb: number; buildMinutes: number; replaySeconds: number; totalMinutes: number; /** How many builds and runs may go on at the same time. */ parallel: number }
+export const DEFAULT_NATIVE_LIMITS: NativeLimits = { memoryMb: 2048, cpus: 2, diskMb: 4000, buildMinutes: 15, replaySeconds: 20, totalMinutes: 120, parallel: Math.max(1, Math.min(3, Math.floor(os.cpus().length / 4), Math.floor(os.totalmem() / 4e9))) };
 
 export interface BuildJob { source: SourceRoot; script: string; files: Record<string, string>; programs: Program[]; hosts: string[]; limits: NativeLimits; signal: AbortSignal }
-export interface BuildResult { ok: boolean; why: string; log: string; image: string | null; skipped: string[]; refused: string[] }
+export interface BuildResult { ok: boolean; why: string; log: string; image: string | null; skipped: string[]; refused: string[]; altered?: Altered }
 export interface FuzzStats { runs: number; perSecond: number; reached: number; inputs: number; crashes: number; seconds: number; /** The second at which it last reached new code. */ lastGain?: number }
 /** How much of one function of the project ran, and the lines in it that did not. */
-export interface Reached { fn: string; file: string; line: number; covered: number; total: number; unreached: number[] }
+export interface Reached { fn: string; file: string; line: number; covered: number; total: number; unreached: number[]; /** Set when it was measured in a file the build changed. */ copy?: string }
 export interface FuzzResult { started: boolean; stats: FuzzStats; log: string; /** Smallest first, with what the program printed for each, or null if there was no time to see. */ crashes: { input: Buffer; output: string | null }[]; corpus: Buffer[]; /** Null when it could not be measured. */ reached: Reached[] | null }
 export interface RunResult { exitCode: number | null; output: string; ms: number; timedOut: boolean }
 
@@ -117,6 +118,12 @@ export function replayArgs(image: string, name: string, p: Program, l: NativeLim
     '-e', `ASAN_OPTIONS=${ASAN}`, '-e', 'HOME=/tmp', ...lockedDown(l, 64), image, 'bash', '-c', 'cat > /tmp/input && exec "$@"', 'replay', p.path, ...p.args.map((a) => a.replaceAll('{input}', '/tmp/input'))];
 }
 
+/** The same clean run, but to see which lines of the project one input reaches. Only for libFuzzer programs. */
+export function reachArgs(image: string, name: string, p: Program, l: NativeLimits): string[] {
+  const args = replayArgs(image, name, p, l), at = args.indexOf('bash');
+  return [...args.slice(0, at), 'bash', '-c', `mkdir /tmp/one; cat > /tmp/one/input; "$1" -runs=0 -print_coverage=1 /tmp/one 2>&1 < /dev/null | grep -aE '^(UN)?COVERED_FUNC|^ +UNCOVERED_PC' | head -c 20000000`, 'reach', p.path];
+}
+
 /** What libFuzzer prints while it runs, such as "#765646: cov: 4 ft: 4 corp: 3 exec/s: 0 oom/timeout/crash: 0/0/37 time: 8s job: 38". */
 export function parseStats(text: string): FuzzStats | null {
   const m = [...text.matchAll(/^#(\d+): cov: (\d+) ft: \d+ corp: (\d+) .*?oom\/timeout\/crash: \d+\/\d+\/(\d+) time: (\d+)s/gm)].pop();
@@ -200,6 +207,8 @@ export interface Sandbox {
   run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult>;
   /** Looks for inputs that crash a program, for this many seconds. */
   fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void): Promise<FuzzResult>;
+  /** Which functions of the project one input reaches. Null when it cannot be measured. */
+  reach(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<Reached[] | null>;
   hasImage(image: string): Promise<boolean>;
   removeImage(image: string): Promise<void>;
 }
@@ -259,16 +268,31 @@ export class DockerSandbox implements Sandbox {
       if (why) return fail(why);
       if (ran.code !== 0) return fail(ran.code === 137 ? `The build was ended, most likely for using more than its ${l.memoryMb} MB of memory.` : `The build script ended with exit code ${ran.code}.`);
       for (const p of job.programs) if ((await docker(['exec', box, 'test', '-x', p.path], { timeoutMs: 20_000 })).code !== 0) return fail(`The build finished, but there is no program at ${p.path}.`);
+      const altered = await this.altered(box, new Copies(path.join(tmp, 'src')), job.signal).catch(() => ({}));
       await must(['exec', box, 'chmod', '-R', 'a+rX', '/src', '/delicti'], { timeoutMs: 300_000 });
       await must(['stop', '-t', '1', box]);
       await must(['commit', '--change', 'LABEL dev.delicti=1', box, image], { timeoutMs: 600_000 });
-      return { ok: true, why: `Built ${job.programs.map((p) => p.name).join(', ')}.`, log, image, skipped, refused: await this.refused(proxy) };
+      return { ok: true, why: `Built ${job.programs.map((p) => p.name).join(', ')}.`, log, image, skipped, refused: await this.refused(proxy), altered };
     } finally {
       clearInterval(watch);
       await docker(['rm', '-f', box, proxy], { timeoutMs: 60_000 }).catch(() => {});
       await docker(['network', 'rm', net], { timeoutMs: 60_000 }).catch(() => {});
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  }
+
+  /** Which code files the build changed or copied, so that what is seen in them counts for the original. */
+  private async altered(box: string, copies: Copies, signal: AbortSignal): Promise<Altered> {
+    const read = async (script: string, input?: string) => {
+      const out: Buffer[] = []; let size = 0;
+      const r = await docker(['exec', '-i', '--workdir', '/src', box, 'bash', '-c', script], { input, timeoutMs: 60_000, signal, onOut: (d) => { if ((size += d.length) < 60_000_000) out.push(d); } });
+      return r.code === 0 ? Buffer.concat(out).toString('utf8') : '';
+    };
+    const names = ['c', 'cc', 'cpp', 'cxx', 'h', 'hh', 'hpp', 'hxx', 'inc'].map((x) => `-iname '*.${x}'`).join(' -o ');
+    const files = copies.changed(await read(`find . -name .git -prune -o -type f \\( ${names} \\) -size -4000k -print0 | xargs -0 -r sha256sum`)).slice(0, 300);
+    if (!files.length) return {};
+    const got = (await read(`while IFS= read -r -d '' f; do base64 -w0 -- "$f"; echo; done`, files.map((f) => `./${f}\0`).join(''))).split('\n');
+    return copies.match(new Map(files.map((f, i) => [f, Buffer.from(got[i] ?? '', 'base64')])));
   }
 
   /** Hosts the build asked for and did not get, so that a failure can be explained. */
@@ -304,6 +328,14 @@ export class DockerSandbox implements Sandbox {
       else if ((kept += data.length) <= MAX_CORPUS_BYTES) found.input.push(data);
     }
     return { started, stats, log: r.output, crashes: found.crash, corpus: found.input, reached };
+  }
+
+  async reach(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<Reached[] | null> {
+    const name = `delicti-reach-${randomBytes(5).toString('hex')}`, out: Buffer[] = [];
+    const kill = () => { void docker(['kill', name], { timeoutMs: 20_000 }).catch(() => {}); };
+    await docker(reachArgs(image, name, p, l), { input, timeoutMs: l.replaySeconds * 1000 + 3000, signal, onTimeout: kill, onOut: (d) => { out.push(d); } });
+    const list = parseReached(Buffer.concat(out).toString('utf8'));
+    return list.length ? list : null;
   }
 
   async run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult> {

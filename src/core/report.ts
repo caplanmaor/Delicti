@@ -7,19 +7,17 @@ import { signInUser } from './actions3.js';
 import { CHECKS, coverageOf, unfinishedWork, type Check } from './coverage.js';
 import { CFLAGS } from './native/sandbox.js';
 import { areasOf, filesOf, lines } from './native/research.js';
+import type { AgentView, SameCause } from './native/actions.js';
+import { rate, SEVERITIES, severityOf, type Severity } from './severity.js';
 import { readable } from './zip.js';
 import { assembledReply, isStream, leakIn, loose, replyText } from './aiPack.js';
 
-export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
-export type Severity = (typeof SEVERITIES)[number];
-interface Extra { severity?: Severity; notes?: string; retests?: Retest[]; owner?: string; other?: string; markersFound?: string[]; labels?: string[]; also?: string[] }
+export { SEVERITIES, severityOf, type Severity };
+interface Extra { agent?: AgentView; sameCause?: SameCause[];  severity?: Severity; notes?: string; retests?: Retest[]; owner?: string; other?: string; markersFound?: string[]; labels?: string[]; also?: string[] }
 export interface Retest { ts: number; result: 'still there' | 'fixed' | 'unclear'; why: string; requestIds: number[] }
 
-/** Where a finding starts on the scale, by what was proved. The tester can change it. */
-const SUGGESTED: Record<string, Severity> = { idor: 'high', stored: 'high', exposure: 'high', reflection: 'medium', redirect: 'low', 'by-hand': 'medium', crash: 'medium', leak: 'high', callback: 'medium', 'prompt-leak': 'low' };
 const KIND: Record<string, string> = { idor: 'Broken access control', stored: 'Stored input (stored XSS)', reflection: 'Reflected input (reflected XSS)', redirect: 'Open redirect', exposure: 'Sensitive data exposed', crash: 'Memory error', 'by-hand': 'Verified by the tester', leak: 'Data leak through an assistant (prompt injection)', callback: 'Target contacts a given address (server-side request forgery)', 'prompt-leak': 'Hidden instructions revealed' };
 const extra = (f: Finding) => (f.evidence ?? {}) as Extra;
-export const severityOf = (f: Finding): Severity => extra(f).severity ?? SUGGESTED[f.kind] ?? 'medium';
 const hostKey = (r: { host: string; port: number }) => `${r.host}:${r.port}`;
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
@@ -79,8 +77,8 @@ function researchedOf(e: Engine): string[] {
   const ran = (a: (typeof areas)[number]) => [a.ran.fuzzRuns ? `${a.ran.minutes} minutes of fuzzing` : '', a.ran.replays ? `${a.ran.replays} input${a.ran.replays === 1 ? '' : 's'} replayed` : ''].filter(Boolean).join(', ') || 'Nothing';
   return ['## Which code was researched', '', 'What ran and what was reached is measured. No crash does not mean the code is safe, least of all where it was not reached.', '',
     '| Area | Where | Rounds | What ran | Reached | State |', '|---|---|---|---|---|---|',
-    ...areas.map((a) => `| ${clean(a.title)} | \`${clean(a.file + (a.fn ? `:${a.fn}` : ''))}\` | ${a.rounds} | ${ran(a)} | ${a.reached ? `${a.reached.covered} of ${a.reached.total} parts` : 'Not measured'} | ${state(a)}${a.findings.length ? `, finding ${a.findings.map((f) => f.id).join(', ')}` : ''} |`), '',
-    ...areas.filter((a) => a.untried && !/^(nothing|none)\.?$/i.test(a.untried)).map((a) => `- **${clean(a.title)}**, not tried: ${clean(a.untried!)}${a.reached?.unreached.length ? ` Not reached: ${lines(a.reached.unreached)}.` : ''}`),
+    ...areas.map((a) => `| ${clean(a.title)} | \`${clean(a.file + (a.fn ? `:${a.fn}` : ''))}\` | ${a.rounds} | ${ran(a)} | ${a.reached?.covered ? `${a.reached.covered} of ${a.reached.total} parts${a.reached.copy ? ', in a changed copy' : ''}` : a.crashedIn ? `By crash ${a.crashedIn}, how much is not measured` : a.reached && !a.ran.crashes ? `${a.reached.covered} of ${a.reached.total} parts` : 'Not measured'} | ${state(a)}${a.findings.length ? `, finding ${a.findings.map((f) => f.id).join(', ')}` : ''} |`), '',
+    ...areas.filter((a) => a.untried && !/^(nothing|none)\.?$/i.test(a.untried)).map((a) => `- **${clean(a.title)}**, not tried: ${clean(a.untried!)}${a.reached?.covered && a.reached.unreached.length ? ` Not reached: ${lines(a.reached.unreached)}.` : ''}`),
     '', files.left.length ? `${files.left.length} of ${files.total} source files were not looked at: ${files.left.slice(0, 40).map((f) => `\`${f.file.replace(/`/g, '')}\``).join(', ')}${files.left.length > 40 ? ` and ${files.left.length - 40} more` : ''}.` : `Every source file (${files.total}) was looked at, or set aside with a reason.`, ''];
 }
 
@@ -100,27 +98,47 @@ function unprovenOf(e: Engine): { count: number; lines: string[] } {
   };
 }
 
-/** Everything needed to see the crash again without Delicti: what was added, how it was built, and the input. */
+const fence = (text: string, lang = '') => { const t = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1))); return [`${t}${lang}`, text.trimEnd(), t, '']; };
+const crashOf = (e: Engine, f: Finding) => e.store.getCrash((f.evidence as { crashId: number }).crashId);
+
+/** The input and the command that show a crash again. How the program was built comes once, at the end: several findings often share it. */
 function crashSteps(e: Engine, f: Finding): string[] {
-  const c = e.store.getCrash((f.evidence as { crashId: number }).crashId), b = c && e.store.getBuild(c.buildId);
+  const c = crashOf(e, f), b = c && e.store.getBuild(c.buildId);
   if (!c || !b) return [];
   const prog = b.recipe.programs.find((p) => p.name === c.program), input = e.store.crashInput(c.id);
-  const fence = (text: string, lang = '') => { const t = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1))); return [`${t}${lang}`, text.trimEnd(), t, '']; };
-  const files = Object.entries(b.recipe.files);
-  return ['### Steps to reproduce', '', `Built from \`${c.source}\` on Ubuntu 24.04 with clang, in \`/src\`, with \`CC=clang\`, \`CFLAGS="${CFLAGS}"\` and \`FUZZER="-fsanitize=address,fuzzer"\`.`, '',
-    files.length ? `1. Add the test program${files.length > 1 ? 's' : ''}. Nothing else was added, and any change to the project is in the build script.` : '1. Nothing was added to the project. Any change to it is in the build script.', '',
-    ...files.flatMap(([name, text]) => [`\`/delicti/${name}\``, '', ...fence(text, 'c')]), '2. Build it', '', ...fence(b.recipe.script, 'sh'),
-    `3. Save the input (${input.length} bytes, SHA-256 \`${createHash('sha256').update(input).digest('hex')}\`)`, '',
+  return ['### Steps to reproduce', '', `1. Build the test programs as in "Build ${b.id}" below.`, `2. Save the input (${input.length} bytes, SHA-256 \`${createHash('sha256').update(input).digest('hex')}\`)`, '',
     ...(input.length <= 3000 ? fence(`echo '${input.toString('base64')}' | base64 -d > input`, 'sh') : [`It is too large to print here. It is kept with crash ${c.id}.`, '']),
-    '4. Run it', '', ...fence(`${prog?.path ?? c.program} ${(prog?.args ?? ['{input}']).map((a) => a.replaceAll('{input}', 'input')).join(' ')}`, 'sh'), '### The crash', '', ...fence(c.trace)];
+    '3. Run it', '', ...fence(`${prog?.path ?? c.program} ${(prog?.args ?? ['{input}']).map((a) => a.replaceAll('{input}', 'input')).join(' ')}`, 'sh'), '### The crash', '', ...fence(c.trace)];
+}
+
+/** Everything needed to build the test programs again without Delicti, once for each build a finding needs. */
+function buildsOf(e: Engine, all: Finding[]): string[] {
+  const builds = [...new Set(all.filter((f) => f.kind === 'crash').flatMap((f) => crashOf(e, f)?.buildId ?? []))].map((id) => e.store.getBuild(id)).filter((b) => !!b);
+  return builds.flatMap((b) => {
+    const files = Object.entries(b.recipe.files);
+    return [`## Build ${b.id}`, '', `Built from \`${b.source}\` on Ubuntu 24.04 with clang, in \`/src\`, with \`CC=clang\`, \`CFLAGS="${CFLAGS}"\` and \`FUZZER="-fsanitize=address,fuzzer"\`.`, '',
+      files.length ? `1. Add ${files.length > 1 ? 'these files' : 'this file'}. Nothing else was added, and any change to the project is in the build script.` : '1. Nothing was added to the project. Any change to it is in the build script.', '',
+      ...files.flatMap(([name, text]) => [`\`/delicti/${name}\``, '', ...fence(text, /\.py$/.test(name) ? 'python' : /\.sh$/.test(name) ? 'sh' : 'c')]), '2. Build it', '', ...fence(b.recipe.script, 'sh')];
+  });
+}
+
+/** What the agent says about a finding. Kept apart from what was proved. */
+function saidOf(e: Engine, f: Finding): string[] {
+  const x = extra(f), known = x.agent?.known, clean = (s: string) => e.redactor.redactText(s).replace(/\r/g, '');
+  return [
+    ...(x.sameCause?.length ? ['### Other crashes with the same cause', '', 'Grouped by the agent.', '', ...x.sameCause.map((s) => `- ${clean(s.title)} (crash ${s.crashId}): ${clean(s.why).replace(/\.?$/, ".")} ${s.checked}`), ''] : []),
+    ...(f.agentOpinion ? ['### The agent\'s explanation', '', 'Written by the agent. Delicti did not check it.', '', clean(f.agentOpinion.replace(/^agent:[^:]*: /, '')), ''] : []),
+    ...(f.kind === 'crash' ? [`Already known: ${known ? `${{ public: 'yes', 'not-found': 'nothing found', unchecked: 'not checked' }[known.state]}. ${clean(known.where)}` : 'not checked.'}`, ''] : []),
+  ];
 }
 
 export function reportOf(e: Engine, ids?: number[]): string {
   const all = e.store.listFindings().filter((f) => (ids ? ids.includes(f.id) : f.status === 'confirmed')).sort((a, b) => SEVERITIES.indexOf(severityOf(a)) - SEVERITIES.indexOf(severityOf(b)) || a.id - b.id);
   const scope = e.scope.include.map((r) => `${r.host}${r.port ? `:${r.port}` : ''}`).join(', ') || 'not set';
+  const code = e.store.kvGet<{ name: string }[]>('sources', []);
   const day = new Date().toISOString().slice(0, 10);
   const unproven = ids ? { count: 0, lines: [] } : unprovenOf(e);
-  const out: string[] = [`# Security test report${e.project ? `: ${e.project.name}` : ''}`, '', `Date: ${day}  `, `In scope: ${scope}  `, `Findings: ${all.length}${ids ? '' : ' confirmed'}${unproven.count ? `, ${unproven.count} not confirmed` : ''}`, ''];
+  const out: string[] = [`# Security test report${e.project ? `: ${e.project.name}` : ''}`, '', `Date: ${day}  `, ...(scope === 'not set' && code.length ? [`Source code: ${code.map((x) => x.name).join(', ')}  `] : [`In scope: ${scope}  `]), `Findings: ${all.length}${ids ? '' : ' confirmed'}${unproven.count ? `, ${unproven.count} not confirmed` : ''}`, ''];
   if (!all.length) return [...out, 'No confirmed findings.', '', ...unproven.lines, ...(ids ? [] : [...coveredOf(e), ...researchedOf(e)])].join('\n');
   out.push('| # | Severity | Finding | How it was confirmed |', '|---|---|---|---|');
   for (const f of all) out.push(`| ${f.id} | ${cap(severityOf(f))} | ${f.title.replace(/\|/g, '\\|')} | ${f.status !== 'confirmed' ? 'Not confirmed' : f.kind === 'by-hand' || f.kind === 'crash' ? 'By the tester' : 'By a fixed proof rule'} |`);
@@ -129,8 +147,9 @@ export function reportOf(e: Engine, ids?: number[]): string {
     const x = extra(f);
     const reqs = f.requestIds.map((id) => e.store.getRequest(id)).filter((r): r is RequestRecord => !!r);
     const labels = x.labels ?? (f.kind === 'idor' ? [`As ${x.owner} (the owner)`, `As ${x.other} (another user)`, 'Signed out'] : []);
-    out.push(`## ${f.id}. ${f.title}`, '', `Severity: ${cap(severityOf(f))}${x.severity ? '' : ' (suggested)'}  `, `Type: ${KIND[f.kind] ?? f.kind}  `, `Found: ${new Date(f.ts).toISOString().slice(0, 16).replace('T', ' ')} UTC`, '', '### What was proved', '', f.proof, '');
+    out.push(`## ${f.id}. ${f.title}`, '', `Severity: ${cap(severityOf(f))}${{ tester: '', agent: ' (suggested by the agent)', rule: ' (suggested)' }[rate(f).by]}  `, `Type: ${KIND[f.kind] ?? f.kind}  `, `Found: ${new Date(f.ts).toISOString().slice(0, 16).replace('T', ' ')} UTC`, '', '### What was proved', '', f.proof, '');
     if (x.also?.length) out.push(`The same problem was seen on: ${x.also.slice(0, 10).join(', ')}`, '');
+    out.push(...saidOf(e, f));
     if (x.notes) out.push('### Notes', '', x.notes, '');
     if (f.kind === 'crash') out.push(...crashSteps(e, f));
     if (reqs.length) {
@@ -144,6 +163,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
   }
   out.push(...unproven.lines);
   if (!ids) out.push(...coveredOf(e), ...researchedOf(e));
+  out.push(...buildsOf(e, all));
   out.push('---', 'Sessions and other secrets are left out of the commands above. Made with Delicti.', '');
   return out.join('\n');
 }

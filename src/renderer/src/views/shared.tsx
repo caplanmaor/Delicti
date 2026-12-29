@@ -1,3 +1,4 @@
+export { SEVERITIES, severityOf } from '../../../core/severity';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isAgent, toast } from '../api';
 import { Icon, IconButton } from '../icons';
@@ -35,10 +36,6 @@ const VERDICT: Record<string, [string, string]> = {
 };
 export const Verdict = ({ v }: { v: string }) => <span className={`verdict ${v}`}><Icon name={VERDICT[v]?.[1] ?? 's-untested'} size={13} />{VERDICT[v]?.[0] ?? v}</span>;
 
-export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
-const KIND_SEVERITY: Record<string, string> = { idor: 'high', stored: 'high', exposure: 'high', reflection: 'medium', redirect: 'low' };
-/** A finding's severity: what the tester set, or a suggestion from the kind of finding. */
-export const severityOf = (f: any): string => f?.evidence?.severity ?? KIND_SEVERITY[f?.kind] ?? 'medium';
 export const sevLabel = (s: string) => (s === 'info' ? 'Info' : s[0].toUpperCase() + s.slice(1));
 export const Severity = ({ s }: { s: string }) => <span className={`sevb sev-${s}`}>{sevLabel(s)}</span>;
 

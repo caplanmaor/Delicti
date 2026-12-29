@@ -12,13 +12,15 @@ export const RESEARCH_GUIDE = `Researching C and C++ code is a loop: read, run, 
 
 1. Survey. Read before you build. Look for where outside input enters (network, files, arguments, callbacks) and follow it. Add an area with research_add for each place worth testing: parsers, lengths and counts taken from input, copies, index arithmetic, sizes that are multiplied, objects that are freed or reused, state that depends on message order. Give the file and function, and in \`reach\` say how outside input gets there. If you cannot say how, find out first. Name the files you read that hold nothing of interest with research_looked, with a reason. research_map shows the files nobody has looked at.
 2. Pick the most promising area and start a round with research_dig. A round is one question you can answer, such as "can the length byte at line 40 go past the buffer".
-3. Read the code for that question. Then write a test program that calls this area the way a real user of the library does, with the state it expects. Start from a real example of the input. Keep it narrow: one program for one area finds more than one for everything. Build with native_build, then run native_fuzz with the area as \`leadId\`. For one input you built by hand, use native_replay.
+3. Read the code for that question. Then write a test program that calls this area the way a real user of the library does, with the state it expects. Start from a real example of the input. Keep it narrow: one program for one area finds more than one for everything. Build with native_build, then run native_fuzz with the area as \`leadId\`. For one input you built by hand, use native_replay. Several runs can go on at once.
 4. Look at what was reached, not only at crashes. native_fuzzing says how much of the area's function ran and which lines did not. If a check stops the input, such as a checksum, a magic number or a length, read it, then give better starting inputs or build past it in the test program and say so. "No crash" where the code was never reached says nothing.
 5. End the round with research_end: what you read, what you learned, and what was not tried. Be exact, because this is what the next person or agent starts from. "20 minutes, never got past the checksum" is useful. "No bugs" is not.
 6. Then choose: dig again with a new question, branch with research_add and \`fromId\` when you noticed something next to it, or close the area with \`close\` and move on. Close an area when you can say why more work there is not worth it.
 7. When an area gives you nothing, go to the next one, and come back when you learned something that changes it. research_map lists areas worth another look, with why.
 
-When a crash reproduces, read the code at the crash. Say with findings_setOpinion how outside input reaches it, whether the test program broke a rule of the library, and what would fix it. Then look for the same mistake elsewhere and branch into it. You never confirm a crash: the tester does.
+When a crash reproduces, read the code at the crash. Say with findings_setOpinion how outside input reaches it, whether the test program broke a rule of the library, and what would fix it, and give the severity you would. Then look for the same mistake elsewhere and branch into it. You never confirm a crash: the tester does.
+A known crash stops the fuzzer from getting further. Correct it in a copy of the file under /src, build a program from the copy next to the normal one, and go on with that. When crashes have one cause, put them under one finding with native_sameCause, and name the program that holds the fix. A crash seen only in the copy still has to be replayed on the code as it is.
+Find out whether each finding is already known, before anybody spends time on reporting it: the changelog and history in the source, and for a public project its open and closed issues, pull requests and advisories. Search for the function name and the project, and never put private code in a search. Say what you found with \`known\` in findings_setOpinion, also when you could not check.
 Do not report until every area was worked on or closed and every source file was looked at, or say plainly what is left.`;
 
 export interface AreaView extends CodeArea {
@@ -28,9 +30,11 @@ export interface AreaView extends CodeArea {
   /** The round that is going on. */
   open: { n: number; question: string } | null;
   /** What Delicti ran for it, from its own records. */
-  ran: { fuzzRuns: number; minutes: number; inputs: number; replays: number };
+  ran: { fuzzRuns: number; minutes: number; inputs: number; replays: number; crashes: number };
   /** How much of the function, or of the file when no function is named, the best run reached. Null when no run measured it. */
-  reached: { covered: number; total: number; unreached: number[] } | null;
+  reached: { covered: number; total: number; unreached: number[]; /** Measured, at least in part, in a file the build changed. */ copy?: boolean } | null;
+  /** A crash that has the function in its trace, so it was reached, although how much of it cannot be measured. */
+  crashedIn: number | null;
   findings: { id: number; status: string; title: string }[];
   learned: string | null; untried: string | null;
   /** Why it may be worth another look. Worked out from what ran, never from what was said about it. */
@@ -48,7 +52,9 @@ function reachedIn(e: Engine, source: string): Map<string, Reached> {
   const best = new Map<string, Reached>();
   for (const r of e.store.reachedBy(source)) for (const f of r) {
     const key = `${f.file}\0${f.fn}`, had = best.get(key);
-    if (!had || f.covered / f.total > had.covered / had.total) best.set(key, f);
+    const more = had ? f.covered / f.total - had.covered / had.total : 1;
+    // What was measured in the code as it is comes first when both got as far.
+    if (more > 0 || (more === 0 && had!.copy && !f.copy)) best.set(key, f);
   }
   return best;
 }
@@ -56,7 +62,7 @@ function reachedIn(e: Engine, source: string): Map<string, Reached> {
 function reachedOf(a: CodeArea, all: Map<string, Reached>): AreaView['reached'] {
   const mine = [...all.values()].filter((f) => relative(f.file) === a.file && (!a.fn || bare(f.fn) === bare(a.fn)));
   if (!mine.length) return null;
-  return { covered: mine.reduce((s, f) => s + f.covered, 0), total: mine.reduce((s, f) => s + f.total, 0), unreached: [...new Set(mine.flatMap((f) => f.unreached))].sort((x, y) => x - y).slice(0, 40) };
+  return { covered: mine.reduce((s, f) => s + f.covered, 0), total: mine.reduce((s, f) => s + f.total, 0), unreached: [...new Set(mine.flatMap((f) => f.unreached))].sort((x, y) => x - y).slice(0, 40), ...(mine.some((f) => f.copy) ? { copy: true } : {}) };
 }
 
 export const lines = (n: number[], max = 8) => `line${n.length === 1 ? '' : 's'} ${n.slice(0, max).join(', ')}${n.length > max ? ` and ${n.length - max} more` : ''}`;
@@ -72,21 +78,23 @@ export function areasOf(e: Engine): AreaView[] {
     const open = mine.find((r) => r.ended === null) ?? null, ended = mine.filter((r) => r.ended !== null), last = ended.at(-1);
     const worked = runs.filter((f) => f.status === 'done'), replays = mine.reduce((s, r) => s + r.replays, 0);
     const state: AreaView['state'] = runs.some((f) => f.status === 'running') ? 'fuzzing' : open ? 'working' : lead.stopReason !== null ? 'closed' : mine.length ? 'open' : 'not started';
+    const own = crashes.filter((c) => c.leadId === a.leadId), named = a.fn ? bare(a.fn) : null;
+    const crashedIn = crashes.find((c) => c.source === a.source && (named ? c.trace.split('\n').some((l) => { const m = /^\s*#\d+ 0x[0-9a-f]+ in (.+) \/src\//.exec(l); return !!m && bare(m[1]) === named; }) : c.at?.file === `/src/${a.file}`))?.id ?? null;
     const again: string[] = [];
     if (state === 'open' || state === 'closed') {
       const latest = runs[0], s = latest?.stats, what = a.fn ? bare(a.fn) : a.file;
       if (!worked.length && !replays) again.push(latest ? `its fuzzing never ran: ${latest.why.split('. ')[0]}` : 'it was read, but nothing was run');
-      else if (worked.length && !got && all.size) again.push(`no test program contains ${what}`);
-      else if (got && !got.covered) again.push(`no input ever reached ${what}`);
-      else if (got && got.covered < got.total * 0.6) again.push(`only ${got.covered} of ${got.total} parts of ${what} were reached. Not reached: ${lines(got.unreached)}`);
+      else if (worked.length && !got && all.size && !crashedIn) again.push(`no test program contains ${what}`);
+      else if (got && !got.covered && !crashedIn) again.push(own.length ? `no input that ended normally reached ${what}. What a crashing input reaches cannot be measured` : `no input ever reached ${what}`);
+      else if (got?.covered && got.covered < got.total * 0.6) again.push(`only ${got.covered} of ${got.total} parts of ${what} were reached. Not reached: ${lines(got.unreached)}`);
       if (latest?.status === 'done' && s?.lastGain !== undefined && s.seconds >= 30 && s.lastGain > s.seconds * 0.8) again.push(`fuzzing still reached new code when its ${Math.max(1, Math.round(minutesOf(latest)))} minutes ended`);
-      const odd = crashes.filter((c) => c.leadId === a.leadId && c.verdict !== 'reproduced');
+      const odd = own.filter((c) => c.verdict !== 'reproduced' && !c.findingId);
       if (odd.length) again.push(`crash ${odd[0].id} was not counted (${odd[0].verdict})`);
     }
     return {
       ...a, id: lead.id, parentId: lead.parentId, title: lead.title, author: lead.author, state, rounds: mine.length, open: open && { n: open.n, question: open.question },
-      ran: { fuzzRuns: worked.length, minutes: Math.round(worked.reduce((s, f) => s + minutesOf(f), 0) * 10) / 10, inputs: worked.reduce((s, f) => s + (f.stats?.runs ?? 0), 0), replays },
-      reached: got, findings: findings.filter((f) => f.leadId === a.leadId).map((f) => ({ id: f.id, status: f.status, title: f.title })),
+      ran: { fuzzRuns: worked.length, minutes: Math.round(worked.reduce((s, f) => s + minutesOf(f), 0) * 10) / 10, inputs: worked.reduce((s, f) => s + (f.stats?.runs ?? 0), 0), replays, crashes: own.length },
+      reached: got, crashedIn, findings: findings.filter((f) => f.leadId === a.leadId).map((f) => ({ id: f.id, status: f.status, title: f.title })),
       learned: last?.learned ?? null, untried: last?.untried ?? null, again,
     };
   });
@@ -116,14 +124,16 @@ export function unfinishedResearch(e: Engine): { short: string[]; tell: string }
   const areas = areasOf(e);
   if (!areas.length) return null;
   const { left } = filesOf(e), idle = areas.filter((a) => a.state === 'not started'), going = areas.filter((a) => a.state === 'working' || a.state === 'fuzzing'), undecided = areas.filter((a) => a.state === 'open');
+  const crashed = e.store.listFindings().filter((f) => f.kind === 'crash'), unsaid = crashed.filter((f) => !(f.evidence as { agent?: { known?: unknown } }).agent?.known);
   const name = (a: AreaView) => `area ${a.id} (${a.title})`;
   const n = (list: unknown[], one: string) => `${list.length} ${one}${list.length === 1 ? '' : 's'}`;
-  const short = [idle.length ? `${n(idle, 'code area')} not started` : '', going.length ? `${n(going, 'round')} not ended` : '', undecided.length ? `${n(undecided, 'code area')} neither closed nor finished` : '', left.length ? `${n(left, 'source file')} not looked at` : ''].filter(Boolean);
+  const short = [idle.length ? `${n(idle, 'code area')} not started` : '', going.length ? `${n(going, 'round')} not ended` : '', undecided.length ? `${n(undecided, 'code area')} neither closed nor finished` : '', left.length ? `${n(left, 'source file')} not looked at` : '', unsaid.length ? `${n(unsaid, 'crash finding')} not checked against known bugs` : ''].filter(Boolean);
   if (!short.length) return null;
   return { short, tell: [
     going.length ? `End the open round on ${going.map(name).join(', ')} with research_end.` : '',
     idle.length ? `Not started: ${idle.slice(0, 20).map(name).join(', ')}.` : '',
     undecided.length ? `Dig again with research_dig, or close with research_end: ${undecided.slice(0, 20).map(name).join(', ')}.` : '',
+    unsaid.length ? `Say with findings_setOpinion whether these are already known: finding ${unsaid.map((f) => f.id).join(', ')}.` : '',
     left.length ? `Read these and add areas, or name them with research_looked: ${left.slice(0, 30).map((f) => f.file).join(', ')}${left.length > 30 ? ` and ${left.length - 30} more` : ''}.` : '',
   ].filter(Boolean).join(' ') };
 }
@@ -242,7 +252,7 @@ export function registerResearch(e: Engine) {
       if (p.close) e.store.saveLead({ ...e.store.getLead(p.id)!, stopReason: p.learned });
       e.changed('leads');
       const v = areasOf(e).find((x) => x.id === p.id)!;
-      return { result: { area: p.id, round: r.n, state: v.state, ran: v.ran, reached: v.reached, again: v.again }, detail: `area ${p.id}, round ${r.n}` };
+      return { result: { area: p.id, round: r.n, state: v.state, ran: v.ran, reached: v.reached, crashedIn: v.crashedIn, again: v.again }, detail: `area ${p.id}, round ${r.n}` };
     },
   });
   e.define({

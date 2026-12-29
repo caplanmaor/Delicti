@@ -1,3 +1,4 @@
+import { SEVERITIES } from './severity.js';
 import { z } from 'zod';
 import type { Engine } from './engine.js';
 import { DEFAULT_TASK } from './engine.js';
@@ -694,11 +695,18 @@ export function registerActions(e: Engine) {
   });
   e.define({
     name: 'findings.setOpinion', tool: 'findings', effect: 'draft',
-    schema: z.object({ id: z.number().int(), opinion: z.string().min(1).max(4000) }),
+    schema: z.object({
+      id: z.number().int(), opinion: z.string().min(1).max(4000).optional().describe('How it works, how it is reached and what would fix it. Goes in the report as yours.'),
+      severity: z.enum(SEVERITIES).optional().describe('What you would rate it. Shown as your suggestion until the tester sets one.'),
+      known: z.object({ state: z.enum(['public', 'not-found', 'unchecked']), where: z.string().min(1).max(1000).describe('The issue or advisory, or where you looked, or why you could not.') }).optional().describe('Whether this problem is already public.'),
+    }),
     description: 'Attach the agent\'s opinion to a finding. This never changes the finding\'s status: only proof does.',
     run: (e, p, actor) => {
-      if (!e.store.getFinding(p.id)) throw new Error(`No finding ${p.id}`);
-      e.store.setFindingOpinion(p.id, `${actorLabel(actor)}: ${p.opinion}`);
+      const f = e.store.getFinding(p.id);
+      if (!f) throw new Error(`No finding ${p.id}`);
+      if (!p.opinion && !p.severity && !p.known) throw new Error('Give an opinion, a severity or whether it is known.');
+      if (p.opinion) e.store.setFindingOpinion(p.id, `${actorLabel(actor)}: ${p.opinion}`);
+      if (p.severity || p.known) { const x = f.evidence as { agent?: object }; e.store.setFindingEvidence(f.id, { ...x, agent: { ...x.agent, ...(p.severity ? { severity: p.severity } : {}), ...(p.known ? { known: p.known } : {}) } }); }
       e.changed('findings');
       return {};
     },

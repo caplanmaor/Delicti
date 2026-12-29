@@ -1,5 +1,6 @@
 import type { Recipe } from './native/recipe.js';
 import type { Crash, Frame } from './native/crash.js';
+import type { Altered } from './native/copies.js';
 import type { FuzzStats, Reached } from './native/sandbox.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
@@ -54,7 +55,7 @@ CREATE TABLE IF NOT EXISTS bulk_results (
 CREATE TABLE IF NOT EXISTS secrets (placeholder TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
-export interface NativeBuild { id: number; ts: number; author: string; source: string; recipe: Recipe; status: 'running' | 'ok' | 'failed'; why: string; log: string; image: string | null; ended: number | null; leadId: number | null }
+export interface NativeBuild { id: number; ts: number; author: string; source: string; recipe: Recipe; status: 'running' | 'ok' | 'failed'; why: string; log: string; image: string | null; ended: number | null; leadId: number | null; /** Files the build changed, or changed copies it made. */ altered: Altered }
 export interface NativeFuzz { id: number; ts: number; author: string; source: string; buildId: number; program: string; minutes: number; status: 'running' | 'done' | 'failed'; why: string; stats: FuzzStats | null; log: string; crashIds: number[]; ended: number | null; leadId: number | null; roundId: number | null }
 export interface NativeCrash { id: number; ts: number; author: string; source: string; buildId: number; program: string; inputHash: string | null; inputLength: number; key: string; type: string; access: string | null; at: Frame | null; trace: string; verdict: string; why: string; runs: number; findingId: number | null; leadId: number | null; rejected: string | null; roundId: number | null }
 /** A part of the code to research. It belongs to the lead with the same id, which holds its title, its place in the graph and whether it is closed. */
@@ -100,7 +101,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS research_rounds (id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL, n INTEGER NOT NULL, ts INTEGER NOT NULL, author TEXT NOT NULL, question TEXT NOT NULL, read TEXT NOT NULL DEFAULT '[]', learned TEXT, untried TEXT, ended INTEGER, closed INTEGER NOT NULL DEFAULT 0, replays INTEGER NOT NULL DEFAULT 0);
       UPDATE native_fuzz SET status = 'failed', why = 'Delicti was closed while this was running.' WHERE status = 'running';
       UPDATE native_builds SET status = 'failed', why = 'Delicti was closed while this was running.' WHERE status = 'running';`);
-    gain([['native_fuzz', 'round_id INTEGER'], ['native_fuzz', 'reached TEXT'], ['native_crashes', 'round_id INTEGER']]);
+    gain([['native_fuzz', 'round_id INTEGER'], ['native_fuzz', 'reached TEXT'], ['native_crashes', 'round_id INTEGER'], ['native_builds', 'altered TEXT']]);
+    this.db.exec('CREATE TABLE IF NOT EXISTS native_reached (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, source TEXT NOT NULL, reached TEXT NOT NULL)');
     // Nothing runs across a restart: a Bulk Sender run the app was closed on is stopped, not running.
     this.db.exec("UPDATE bulk_attacks SET status = 'stopped' WHERE status = 'running'");
   }
@@ -264,12 +266,12 @@ export class Store {
   }
 
   // --- C and C++ builds and crashes
-  private buildRow = (r: any): NativeBuild => ({ id: r.id, ts: r.ts, author: r.author, source: r.source, recipe: JSON.parse(r.recipe), status: r.status, why: r.why, log: r.log, image: r.image, ended: r.ended, leadId: r.lead_id });
+  private buildRow = (r: any): NativeBuild => ({ id: r.id, ts: r.ts, author: r.author, source: r.source, recipe: JSON.parse(r.recipe), status: r.status, why: r.why, log: r.log, image: r.image, ended: r.ended, leadId: r.lead_id, altered: r.altered ? JSON.parse(r.altered) : {} });
   addBuild(b: { author: string; source: string; recipe: Recipe; leadId: number | null }): number {
     return Number(this.db.prepare("INSERT INTO native_builds(ts, author, source, recipe, status, lead_id) VALUES(?, ?, ?, ?, 'running', ?)").run(Date.now(), b.author, b.source, JSON.stringify(b.recipe), b.leadId).lastInsertRowid);
   }
-  endBuild(id: number, b: { status: 'ok' | 'failed'; why: string; log: string; image: string | null }) {
-    this.db.prepare('UPDATE native_builds SET status = ?, why = ?, log = ?, image = ?, ended = ? WHERE id = ?').run(b.status, b.why, b.log, b.image, Date.now(), id);
+  endBuild(id: number, b: { status: 'ok' | 'failed'; why: string; log: string; image: string | null; altered?: Altered }) {
+    this.db.prepare('UPDATE native_builds SET status = ?, why = ?, log = ?, image = ?, altered = ?, ended = ? WHERE id = ?').run(b.status, b.why, b.log, b.image, JSON.stringify(b.altered ?? {}), Date.now(), id);
   }
   dropImage(id: number) { this.db.prepare('UPDATE native_builds SET image = NULL WHERE id = ?').run(id); }
   listBuilds(): NativeBuild[] { return (this.db.prepare('SELECT * FROM native_builds ORDER BY id DESC LIMIT 200').all() as any[]).map(this.buildRow); }
@@ -287,8 +289,11 @@ export class Store {
   /** Which functions each of the latest runs on a source reached. One id: only that run. */
   reachedBy(source: string, id?: number): Reached[][] {
     const rows = this.db.prepare(`SELECT reached FROM native_fuzz WHERE source = ? AND reached IS NOT NULL${id ? ' AND id = ?' : ''} ORDER BY id DESC LIMIT 60`).all(...(id ? [source, id] : [source])) as { reached: string }[];
+    if (!id) rows.push(...(this.db.prepare('SELECT reached FROM native_reached WHERE source = ? ORDER BY id DESC LIMIT 60').all(source) as { reached: string }[]));
     return [...new Set(rows.map((r) => r.reached))].map((h) => JSON.parse(this.getBody(h).toString('utf8')));
   }
+  /** What replayed inputs reached. */
+  addReached(source: string, reached: Reached[]) { this.db.prepare('INSERT INTO native_reached(ts, source, reached) VALUES(?, ?, ?)').run(Date.now(), source, this.putBody(Buffer.from(JSON.stringify(reached)))); }
   getFuzz(id: number): NativeFuzz | null { const r = this.db.prepare('SELECT * FROM native_fuzz WHERE id = ?').get(id); return r ? this.fuzzRow(r) : null; }
   /** The inputs the last run on this program ended with, so that the next one goes on from there. */
   lastCorpus(source: string, program: string): Buffer[] {
@@ -303,7 +308,17 @@ export class Store {
   listCrashes(): NativeCrash[] { return (this.db.prepare('SELECT * FROM native_crashes ORDER BY id DESC LIMIT 500').all() as any[]).map(this.crashRow); }
   getCrash(id: number): NativeCrash | null { const r = this.db.prepare('SELECT * FROM native_crashes WHERE id = ?').get(id); return r ? this.crashRow(r) : null; }
   crashInput(id: number): Buffer { return this.getBody((this.db.prepare('SELECT input FROM native_crashes WHERE id = ?').get(id) as { input: string | null } | undefined)?.input ?? null); }
-  setCrashFinding(id: number, findingId: number) { this.db.prepare('UPDATE native_crashes SET finding_id = ? WHERE id = ?').run(findingId, id); }
+  setCrashFinding(id: number, findingId: number | null) { this.db.prepare('UPDATE native_crashes SET finding_id = ? WHERE id = ?').run(findingId, id); }
+  /** Moves crashes to the finding they have the same cause as. A finding nobody confirmed goes when its last crash does. */
+  moveCrashes(ids: number[], findingId: number) {
+    for (const id of ids) {
+      const from = this.getCrash(id)?.findingId;
+      this.setCrashFinding(id, findingId);
+      if (from && from !== findingId && !this.db.prepare('SELECT 1 FROM native_crashes WHERE finding_id = ?').get(from)) this.db.prepare("DELETE FROM findings WHERE id = ? AND kind = 'crash' AND status = 'needs_review'").run(from);
+    }
+  }
+  /** Points a finding at a better crash of the same problem, before anybody reviewed it. */
+  setCrashProof(findingId: number, title: string, proof: string, evidence: unknown) { this.db.prepare("UPDATE findings SET title = ?, proof = ?, evidence = ? WHERE id = ? AND kind = 'crash' AND status = 'needs_review'").run(title, proof, JSON.stringify(evidence), findingId); }
   /** Only the tester's review gets here. */
   confirmCrash(findingId: number, proof: string, evidence: unknown) { this.db.prepare("UPDATE findings SET status = 'confirmed', proof = ?, evidence = ? WHERE id = ? AND kind = 'crash'").run(proof, JSON.stringify(evidence), findingId); }
   /** The finding goes and the crash stays, with the reason, so the same one is not raised again. */

@@ -87,7 +87,8 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
     // The command asks the person to type before it sends any of these.
     async limit(p: { maxRequests: number }) { await tester('task.setLimits', { ...engine.task.limits!, maxRequests: p.maxRequests }); return engine.task; },
     async changeOthers(p: { on: boolean }) { await tester('task.setChangeOthers', { on: p.on }); return {}; },
-    async reviewCrash(p: { findingId: number; reject?: string }) { await tester('native.review', p.reject !== undefined ? { findingId: p.findingId, decision: 'reject', note: p.reject } : { findingId: p.findingId, decision: 'confirm', inputReachesIt: true, programIsCorrect: true }); return {}; },
+    async splitCrash(p: { crashId: number }) { await tester('native.split', p); return {}; },
+    async reviewCrash(p: { findingId: number; reject?: string; severity?: string }) { await tester('native.review', p.reject !== undefined ? { findingId: p.findingId, decision: 'reject', note: p.reject } : { findingId: p.findingId, decision: 'confirm', inputReachesIt: true, programIsCorrect: true, ...(p.severity ? { severity: p.severity } : {}) }); return {}; },
     async decide(p: { id: number; approve: boolean }) { await tester('approvals.decide', p); return {}; },
     stop() { setTimeout(() => { void stop(); }, 50); return {}; },
   };

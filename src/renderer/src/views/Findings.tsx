@@ -163,6 +163,13 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
             {f.status === 'needs_review' && f.kind !== 'crash' && <p className="callout"><Icon name="s-review" size={14} />Not confirmed: no fixed rule proved the data belongs to the owner. Check the responses yourself.</p>}
             {last && <p className={`callout ${last.result === 'fixed' ? 'good' : last.result === 'still there' ? 'bad' : ''}`}><Icon name="retest" size={14} /><span><b>Retested {time(last.ts)}: {last.result}.</b> {last.why}</span></p>}
           </section>
+          {f.evidence.changedCopy && <p className="callout"><Icon name="s-review" size={14} />Only seen in {f.evidence.changedCopy}, which the build changed. The change could be the cause.</p>}
+          {f.evidence.sameCause?.length > 0 && (
+            <section className="fcard">
+              <h3>Also covers, according to the agent</h3>
+              {f.evidence.sameCause.map((s: any) => <p key={s.crashId}><b>{s.title}</b> (crash {s.crashId}). {s.why} {s.checked}</p>)}
+            </section>
+          )}
           {f.kind === 'crash' && f.status === 'needs_review' && <CrashReview id={id} back={back} />}
           {f.agentOpinion && (
             <section className="fcard opinion">
