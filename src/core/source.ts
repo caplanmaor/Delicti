@@ -11,7 +11,7 @@ export interface SourceRoot {
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'build', 'out', 'target', '.next', '.nuxt', 'vendor', '.idea', '.gradle', 'coverage', '.cache']);
 /** Files that exist to hold secrets. Their contents never go to a model. */
-const SECRET_FILE = /(^|[\\/])(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)|\.npmrc|\.netrc|\.pgpass|credentials(\.\w+)?|secrets?(\.\w+)?|.*\.tfstate(\.backup)?)$/i;
+export const SECRET_FILE = /(^|[\\/])(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)|\.npmrc|\.netrc|\.pgpass|credentials(\.\w+)?|secrets?(\.\w+)?|.*\.tfstate(\.backup)?)$/i;
 const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|bmp|pdf|zip|gz|tgz|bz2|7z|rar|jar|war|class|exe|dll|so|dylib|bin|o|a|woff2?|ttf|otf|eot|mp[34]|mov|avi|wasm|pyc|db|sqlite|lock)$/i;
 const MAX_FILE = 2_000_000;
 

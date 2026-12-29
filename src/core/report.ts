@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Engine } from './engine.js';
 import { BlockedError, type Finding, type RequestRecord } from './types.js';
 import { buildReplay, isAuthHeader } from './accessTester.js';
 import { signInUser } from './actions3.js';
 import { CHECKS, coverageOf, unfinishedWork, type Check } from './coverage.js';
+import { CFLAGS } from './native/sandbox.js';
 import { readable } from './zip.js';
 import { assembledReply, isStream, leakIn, loose, replyText } from './aiPack.js';
 
@@ -13,8 +15,8 @@ interface Extra { severity?: Severity; notes?: string; retests?: Retest[]; owner
 export interface Retest { ts: number; result: 'still there' | 'fixed' | 'unclear'; why: string; requestIds: number[] }
 
 /** Where a finding starts on the scale, by what was proved. The tester can change it. */
-const SUGGESTED: Record<string, Severity> = { idor: 'high', stored: 'high', exposure: 'high', reflection: 'medium', redirect: 'low', 'by-hand': 'medium', leak: 'high', callback: 'medium', 'prompt-leak': 'low' };
-const KIND: Record<string, string> = { idor: 'Broken access control', stored: 'Stored input (stored XSS)', reflection: 'Reflected input (reflected XSS)', redirect: 'Open redirect', exposure: 'Sensitive data exposed', 'by-hand': 'Verified by the tester', leak: 'Data leak through an assistant (prompt injection)', callback: 'Target contacts a given address (server-side request forgery)', 'prompt-leak': 'Hidden instructions revealed' };
+const SUGGESTED: Record<string, Severity> = { idor: 'high', stored: 'high', exposure: 'high', reflection: 'medium', redirect: 'low', 'by-hand': 'medium', crash: 'medium', leak: 'high', callback: 'medium', 'prompt-leak': 'low' };
+const KIND: Record<string, string> = { idor: 'Broken access control', stored: 'Stored input (stored XSS)', reflection: 'Reflected input (reflected XSS)', redirect: 'Open redirect', exposure: 'Sensitive data exposed', crash: 'Memory error', 'by-hand': 'Verified by the tester', leak: 'Data leak through an assistant (prompt injection)', callback: 'Target contacts a given address (server-side request forgery)', 'prompt-leak': 'Hidden instructions revealed' };
 const extra = (f: Finding) => (f.evidence ?? {}) as Extra;
 export const severityOf = (f: Finding): Severity => extra(f).severity ?? SUGGESTED[f.kind] ?? 'medium';
 const hostKey = (r: { host: string; port: number }) => `${r.host}:${r.port}`;
@@ -83,6 +85,21 @@ function unprovenOf(e: Engine): { count: number; lines: string[] } {
   };
 }
 
+/** Everything needed to see the crash again without Delicti: what was added, how it was built, and the input. */
+function crashSteps(e: Engine, f: Finding): string[] {
+  const c = e.store.getCrash((f.evidence as { crashId: number }).crashId), b = c && e.store.getBuild(c.buildId);
+  if (!c || !b) return [];
+  const prog = b.recipe.programs.find((p) => p.name === c.program), input = e.store.crashInput(c.id);
+  const fence = (text: string, lang = '') => { const t = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1))); return [`${t}${lang}`, text.trimEnd(), t, '']; };
+  const files = Object.entries(b.recipe.files);
+  return ['### Steps to reproduce', '', `Built from \`${c.source}\` on Ubuntu 24.04 with clang, in \`/src\`, with \`CC=clang\`, \`CFLAGS="${CFLAGS}"\` and \`FUZZER="-fsanitize=address,fuzzer"\`.`, '',
+    files.length ? `1. Add the test program${files.length > 1 ? 's' : ''}. Nothing else was added, and any change to the project is in the build script.` : '1. Nothing was added to the project. Any change to it is in the build script.', '',
+    ...files.flatMap(([name, text]) => [`\`/delicti/${name}\``, '', ...fence(text, 'c')]), '2. Build it', '', ...fence(b.recipe.script, 'sh'),
+    `3. Save the input (${input.length} bytes, SHA-256 \`${createHash('sha256').update(input).digest('hex')}\`)`, '',
+    ...(input.length <= 3000 ? fence(`echo '${input.toString('base64')}' | base64 -d > input`, 'sh') : [`It is too large to print here. It is kept with crash ${c.id}.`, '']),
+    '4. Run it', '', ...fence(`${prog?.path ?? c.program} ${(prog?.args ?? ['{input}']).map((a) => a.replaceAll('{input}', 'input')).join(' ')}`, 'sh'), '### The crash', '', ...fence(c.trace)];
+}
+
 export function reportOf(e: Engine, ids?: number[]): string {
   const all = e.store.listFindings().filter((f) => (ids ? ids.includes(f.id) : f.status === 'confirmed')).sort((a, b) => SEVERITIES.indexOf(severityOf(a)) - SEVERITIES.indexOf(severityOf(b)) || a.id - b.id);
   const scope = e.scope.include.map((r) => `${r.host}${r.port ? `:${r.port}` : ''}`).join(', ') || 'not set';
@@ -91,7 +108,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
   const out: string[] = [`# Security test report${e.project ? `: ${e.project.name}` : ''}`, '', `Date: ${day}  `, `In scope: ${scope}  `, `Findings: ${all.length}${ids ? '' : ' confirmed'}${unproven.count ? `, ${unproven.count} not confirmed` : ''}`, ''];
   if (!all.length) return [...out, 'No confirmed findings.', '', ...unproven.lines, ...(ids ? [] : coveredOf(e))].join('\n');
   out.push('| # | Severity | Finding | How it was confirmed |', '|---|---|---|---|');
-  for (const f of all) out.push(`| ${f.id} | ${cap(severityOf(f))} | ${f.title.replace(/\|/g, '\\|')} | ${f.kind === 'by-hand' ? 'By the tester' : 'By a fixed proof rule'} |`);
+  for (const f of all) out.push(`| ${f.id} | ${cap(severityOf(f))} | ${f.title.replace(/\|/g, '\\|')} | ${f.status !== 'confirmed' ? 'Not confirmed' : f.kind === 'by-hand' || f.kind === 'crash' ? 'By the tester' : 'By a fixed proof rule'} |`);
   out.push('');
   for (const f of all) {
     const x = extra(f);
@@ -100,6 +117,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
     out.push(`## ${f.id}. ${f.title}`, '', `Severity: ${cap(severityOf(f))}${x.severity ? '' : ' (suggested)'}  `, `Type: ${KIND[f.kind] ?? f.kind}  `, `Found: ${new Date(f.ts).toISOString().slice(0, 16).replace('T', ' ')} UTC`, '', '### What was proved', '', f.proof, '');
     if (x.also?.length) out.push(`The same problem was seen on: ${x.also.slice(0, 10).join(', ')}`, '');
     if (x.notes) out.push('### Notes', '', x.notes, '');
+    if (f.kind === 'crash') out.push(...crashSteps(e, f));
     if (reqs.length) {
       out.push('### Steps to reproduce', '');
       reqs.forEach((r, i) => {
@@ -155,6 +173,7 @@ export function registerReportActions(e: Engine) {
       if (!f) throw new Error(`No finding ${p.id}`);
       const x = extra(f);
       const recs = replayed(e, f);
+      if (f.kind === 'crash') throw new BlockedError('A crash is checked again by building the fixed source and replaying the same input: native.build, then native.replay.');
       if (f.kind === 'by-hand' || !recs.length) throw new BlockedError('This finding was confirmed by hand, so there is no rule to run again. Check it yourself.');
       if (recs.some((r) => r.status === 101)) throw new BlockedError('This finding was proved over a WebSocket, which a retest cannot send again. Repeat the exchange with websocket.exchange and prove it again.');
       const markers = x.markersFound ?? [];

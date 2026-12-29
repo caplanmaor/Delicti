@@ -20,6 +20,23 @@ An approval covers the exact scheme, host and port. `https://*.example.com` cove
 
 This stops accidents. It can't stop an agent that sets out to get around it, because an agent with a terminal can send requests without Delicti. If that matters, run the agent in a sandbox that can only reach the target.
 
+## C and C++ code
+
+This part is new, and so far it covers building and replaying. Delicti does not look for the crashing inputs itself yet. It needs Docker.
+
+```sh
+delicti start --source ./my-library
+delicti build recipe.json
+delicti replay parse crash.bin
+delicti crashes
+```
+
+The recipe is a JSON file with a build script and the test programs it makes. [scripts/practice-lib](https://github.com/caplanmaor/Delicti/tree/main/scripts/practice-lib) has a small library with a planted bug and a recipe that works.
+
+The build runs in a container, on a copy of your source without its secret files. While it builds, it can reach only package sites and GitHub. You allow the first build of each project yourself, with `delicti approve request <id>`. A container makes a hostile build script much less dangerous, but it is not as strong as a virtual machine.
+
+`replay` runs the input five times, each time in a new container with no network. A crash that is the same every time and inside the project's code becomes a finding that needs review. It is confirmed only when you say so, with `delicti approve crash <finding id>`, after checking that real outside input can reach the code and that the test program uses it correctly.
+
 ## In CI
 
 `delicti run` does one unattended test with the built-in agent. It uses your own API key, and the model provider charges you for it.

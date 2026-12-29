@@ -16,8 +16,10 @@ import { registerMoreActions } from './actions2.js';
 import { registerAgentTools } from './actions3.js';
 import { registerReportActions } from './report.js';
 import { registerAiPack } from './aiPack.js';
+import { nativeLimitsOf, registerNative } from './native/actions.js';
+import type { NativeLimits, Sandbox } from './native/sandbox.js';
 
-export type Effect = 'read' | 'draft' | 'setting' | 'network' | 'control';
+export type Effect = 'read' | 'draft' | 'setting' | 'network' | 'compute' | 'control';
 
 export interface RunOutput { result?: unknown; detail?: string; undo?: unknown }
 export interface ActionDef<S extends z.ZodType = z.ZodType> {
@@ -26,13 +28,17 @@ export interface ActionDef<S extends z.ZodType = z.ZodType> {
   tool: string;
   description: string;
   schema: S;
-  /** read: no change. draft: prepares work. setting: undoable configuration. network: sends to a target. control: tester-only switches. */
+  /** read: no change. draft: prepares work. setting: undoable configuration. network: sends to a target. compute: runs code in a container. control: tester-only switches. */
   effect: Effect;
   testerOnly?: boolean;
   /** Parameters in which an agent's {{secret:...}} placeholders stay as they are, because the answer would show the real value in another form. */
   asIs?: string[];
   /** Network actions list every request they will send so scope, limits and approval are checked first. */
   targets?: (e: Engine, params: z.infer<S>, agent?: boolean) => { url: string; method: string; text?: string }[];
+  /** Why this needs the tester's approval before an agent may do it, or null. Checked for compute actions. */
+  asks?: (e: Engine, params: z.infer<S>) => string | null;
+  /** Left out of the tools agents are given while this is true, because it could not be used. */
+  hidden?: (e: Engine) => boolean;
   run: (e: Engine, params: z.infer<S>, actor: Actor, reason: string | null, ctx: { leadId: number | null }) => Promise<RunOutput> | RunOutput;
 }
 
@@ -65,7 +71,7 @@ export class Engine extends EventEmitter {
   store: Store;
   redactor: Redactor;
   readonly actions = new Map<string, ActionDef>();
-  services: { proxy?: ProxyControl; browser?: BrowserControl } = {};
+  services: { proxy?: ProxyControl; browser?: BrowserControl; sandbox?: Sandbox } = {};
   /** Ports on this computer that belong to Delicti itself. Agents may not send there, whatever the scope says. */
   readonly ownPorts = new Set<number>();
   private nextSendAt = 0;
@@ -77,6 +83,8 @@ export class Engine extends EventEmitter {
   private signInQueue = new Map<string, Promise<unknown>>();
   /** Bulk attacks in flight, so they can be stopped. */
   readonly running = new Map<number, { cancelled: boolean }>();
+  /** The container work in flight. One at a time: each may use all the memory and processors it is allowed. */
+  private job: { what: string; stop: AbortController } | null = null;
 
   constructor(dbPath: string) {
     super();
@@ -87,12 +95,14 @@ export class Engine extends EventEmitter {
     registerAgentTools(this);
     registerReportActions(this);
     registerAiPack(this);
+    registerNative(this);
   }
 
   /** Closes the open project and opens another. Work in flight is stopped first; nothing carries over. */
   open(dbPath: string) {
     for (const r of this.running.values()) r.cancelled = true;
     this.running.clear();
+    this.job?.stop.abort();
     this.store.close();
     this.store = new Store(dbPath);
     this.redactor = new Redactor(this.store);
@@ -104,7 +114,29 @@ export class Engine extends EventEmitter {
   define<S extends z.ZodType>(def: ActionDef<S>) { this.actions.set(def.name, def as unknown as ActionDef); }
 
   get task(): TaskState { return this.store.kvGet('task', DEFAULT_TASK); }
-  set task(t: TaskState) { this.store.kvSet('task', t); this.changed('task'); }
+  set task(t: TaskState) { if (t.takenOver) this.job?.stop.abort(); this.store.kvSet('task', t); this.changed('task'); }
+  get computing(): string | null { return this.job?.what ?? null; }
+  get nativeLimits(): NativeLimits { return nativeLimitsOf(this.store.kvGet<Partial<NativeLimits>>('native.limits', {})); }
+  /**
+   * The only path from an action to a container. Enforces one job at a time and the total time for this project, counts what was used,
+   * and hands over the limits each container gets. The work returns a function that writes its result, which is called only
+   * if the same project is still open.
+   */
+  async compute<T>(what: string, atMostMinutes: number, work: (signal: AbortSignal, limits: NativeLimits) => Promise<() => T>): Promise<() => T> {
+    if (this.job) throw new BlockedError(`${this.job.what} is still running. Wait for it to end.`);
+    const limits = this.nativeLimits, used = this.store.kvGet('native.usedMinutes', 0);
+    if (used + atMostMinutes > limits.totalMinutes) throw new BlockedError(`This could take ${Math.ceil(atMostMinutes)} minutes, and ${Math.max(0, Math.floor(limits.totalMinutes - used))} of the ${limits.totalMinutes} allowed for this project are left. Only the tester can raise that.`);
+    const job = { what, stop: new AbortController() }, store = this.store, t0 = Date.now();
+    this.job = job;
+    try {
+      const done = await work(job.stop.signal, limits);
+      if (store !== this.store) throw new BlockedError('Another project was opened, so the result was dropped.');
+      return done;
+    } finally {
+      this.job = null;
+      if (store === this.store) try { store.kvSet('native.usedMinutes', used + (Date.now() - t0) / 60_000); } catch { /* closed */ }
+    }
+  }
   get scope(): Scope { return this.store.kvGet<Scope>('scope', { include: [], exclude: [] }); }
   get sensitive(): string[] { return this.store.kvGet<string[]>('sensitive', []); }
   get identities(): Record<string, Identity> { return this.store.kvGet('identities', {}); }
@@ -201,6 +233,13 @@ export class Engine extends EventEmitter {
           if (!reason) return { status: 'error', message: 'Give a one-line reason for this action.' };
           const task = this.task;
           if (task.mode === 'manual') return block('Manual mode: the agent may read but not act. The tester can switch to Assist or Auto.');
+          let why: string[] = [];
+          if (def.effect === 'compute') {
+            if (task.takenOver) return block('The tester has taken over. Nothing new runs until they hand back.');
+            if (task.mode !== 'auto') return block('Assist mode: the agent may not build or run code.');
+            const ask = def.asks?.(this, params);
+            if (ask) why = [ask];
+          }
           if (def.effect === 'network') {
             if (task.takenOver) return block('The tester has taken over. No new agent requests until they hand back.');
             if (task.mode !== 'auto') return block('Assist mode: prepare the request and wait for the tester to send it.');
@@ -212,25 +251,25 @@ export class Engine extends EventEmitter {
             if (task.used.requests + targets.length > task.limits.maxRequests) {
               return block(`Request limit reached: ${task.used.requests} of ${task.limits.maxRequests} used, this action needs ${targets.length}.`);
             }
-            const why = [...new Set(targets.map((t) => this.approvalReason(t)).filter((x): x is string => !!x))];
-            if (why.length) {
-              const key = JSON.stringify(params);
-              const given = opts.approvalId ? this.store.getApproval(opts.approvalId) : null;
-              const mine = given && given.action === name && given.author === author && JSON.stringify(given.params) === key;
-              if (mine && given.status === 'approved') {
-                this.store.setApprovalStatus(given.id, 'used');
-                approvalId = given.id;
-              } else if (mine && given.status === 'denied') {
-                return block('The tester denied this request.');
-              } else if (mine && given.status === 'pending') {
-                return { status: 'needs_approval', approvalId: given.id, message: 'Still waiting for the tester.' };
-              } else {
-                const summary = why.slice(0, 5).join('; ');
-                const id = this.store.createApproval({ author, action: name, params, reason, why: summary });
-                const logId = this.store.log({ ...logBase, outcome: 'needs_approval', detail: summary, approvalId: id });
-                this.changed('approvals', 'log');
-                return { status: 'needs_approval', approvalId: id, logId, message: `Waiting for the tester's approval: ${summary}. Call again with this approvalId once approved.` };
-              }
+            why = [...new Set(targets.map((t) => this.approvalReason(t)).filter((x): x is string => !!x))];
+          }
+          if (why.length) {
+            const key = JSON.stringify(params);
+            const given = opts.approvalId ? this.store.getApproval(opts.approvalId) : null;
+            const mine = given && given.action === name && given.author === author && JSON.stringify(given.params) === key;
+            if (mine && given.status === 'approved') {
+              this.store.setApprovalStatus(given.id, 'used');
+              approvalId = given.id;
+            } else if (mine && given.status === 'denied') {
+              return block('The tester denied this request.');
+            } else if (mine && given.status === 'pending') {
+              return { status: 'needs_approval', approvalId: given.id, message: 'Still waiting for the tester.' };
+            } else {
+              const summary = why.slice(0, 5).join('; ');
+              const id = this.store.createApproval({ author, action: name, params, reason, why: summary });
+              const logId = this.store.log({ ...logBase, outcome: 'needs_approval', detail: summary, approvalId: id });
+              this.changed('approvals', 'log');
+              return { status: 'needs_approval', approvalId: id, logId, message: `Waiting for the tester's approval: ${summary}. Call again with this approvalId once approved.` };
             }
           }
         }
@@ -393,5 +432,5 @@ export class Engine extends EventEmitter {
     this.changed('access');
   }
 
-  close() { this.store.close(); }
+  close() { this.job?.stop.abort(); this.store.close(); }
 }

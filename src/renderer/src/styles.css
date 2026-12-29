@@ -401,6 +401,11 @@ kbd { font: 500 10.5px/1 var(--mono); padding: 3px 5px; border-radius: 4px; bord
 .proof-text { font-size: 14px; line-height: 1.6; color: var(--text); overflow-wrap: anywhere; user-select: text; }
 .fcard.opinion { border-top: 1px solid var(--line); padding-top: 14px; color: var(--text2); }
 .fcard.opinion h3 { color: var(--agent); }
+.crash-review { display: flex; flex-direction: column; gap: 10px; }
+.crash-review h3 { margin: 0; }
+.fcard.crash-review label { display: flex; flex-direction: row; align-items: flex-start; gap: 8px; color: var(--text); font-size: 13px; } .crash-review label input { flex: none; margin-top: 4px; }
+.crash-review .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.crash-trace { margin: 0; padding: 12px 14px; font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .callout { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 6px; background: var(--panel2); color: var(--text2); font-size: 13px; }
 .callout svg { flex: none; margin-top: 3px; color: var(--muted); }
 .callout.good { background: var(--ok-soft); } .callout.good b, .callout.good svg { color: var(--ok); }
@@ -469,6 +474,7 @@ button.srow:hover { background: var(--hover); }
 .ask .ask-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
 .ask .tags { display: flex; gap: 6px; }
 .ask .what { color: var(--text2); overflow-wrap: anywhere; }
+.ask .ask-recipe { margin: 0; padding: 8px 10px; max-height: min(260px, 30vh); overflow: auto; border-radius: 6px; background: var(--bg); color: var(--text2); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask .btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .composer { display: flex; flex-direction: column; border-radius: 8px; border: 1px solid var(--line2); background: var(--panel2); transition: border-color .12s, box-shadow .12s; }
 .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }

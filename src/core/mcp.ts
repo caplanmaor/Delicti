@@ -73,7 +73,7 @@ export const INSTRUCTIONS = `Delicti is a web security testing proxy shared by a
 - Coverage: leads_coverage shows which checks were made on each endpoint, worked out from the requests you sent, and what is left. When a finding is confirmed, call it straight away and work through \`neighbours\`: the same problem is often repeated on the endpoints and methods next to it. Call it again before your final report, and name there what you did not check. A refusal holds only for the user, method and address it was seen with.`;
 
 export function listTools(engine: Engine) {
-  return [...engine.actions.values()].filter((d) => !d.testerOnly && d.effect !== 'control').map((d) => {
+  return [...engine.actions.values()].filter((d) => !d.testerOnly && d.effect !== 'control' && !d.hidden?.(engine)).map((d) => {
     const schema = z.toJSONSchema(d.schema, { io: 'input' }) as { properties?: Record<string, unknown>; required?: string[]; [k: string]: unknown };
     delete schema.$schema;
     const properties: Record<string, unknown> = { ...(schema.properties ?? {}) };
@@ -83,7 +83,7 @@ export function listTools(engine: Engine) {
       required.push('reason');
     }
     if (d.effect !== 'read' && !('leadId' in properties)) properties.leadId = { type: 'integer', description: 'The lead this action tests, from leads_add. Links the work to the research graph.' };
-    if (d.effect === 'network') properties.approvalId = { type: 'integer', description: 'Approval id from an earlier needs_approval result.' };
+    if (d.effect === 'network' || d.asks) properties.approvalId = { type: 'integer', description: 'Approval id from an earlier needs_approval result.' };
     return {
       name: toolName(d.name), description: d.description, inputSchema: { ...schema, type: 'object', properties, required },
       annotations: { readOnlyHint: d.effect === 'read', openWorldHint: d.effect === 'network' },

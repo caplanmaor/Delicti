@@ -1,3 +1,5 @@
+import type { Recipe } from './native/recipe.js';
+import type { Crash, Frame } from './native/crash.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import type {
@@ -51,6 +53,9 @@ CREATE TABLE IF NOT EXISTS bulk_results (
 CREATE TABLE IF NOT EXISTS secrets (placeholder TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
+export interface NativeBuild { id: number; ts: number; author: string; source: string; recipe: Recipe; status: 'running' | 'ok' | 'failed'; why: string; log: string; image: string | null; ended: number | null; leadId: number | null }
+export interface NativeCrash { id: number; ts: number; author: string; source: string; buildId: number; program: string; inputHash: string | null; inputLength: number; key: string; type: string; access: string | null; at: Frame | null; trace: string; verdict: string; why: string; runs: number; findingId: number | null; leadId: number | null; rejected: string | null }
+
 const FTS_BODY_LIMIT = 64 * 1024;
 
 export interface NewRequest {
@@ -81,6 +86,9 @@ export class Store {
       if (!have) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS requests_lead ON requests(lead_id)');
+    this.db.exec(`CREATE TABLE IF NOT EXISTS native_builds (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, author TEXT NOT NULL, source TEXT NOT NULL, recipe TEXT NOT NULL, status TEXT NOT NULL, why TEXT NOT NULL DEFAULT '', log TEXT NOT NULL DEFAULT '', image TEXT, ended INTEGER, lead_id INTEGER);
+      CREATE TABLE IF NOT EXISTS native_crashes (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, author TEXT NOT NULL, source TEXT NOT NULL, build_id INTEGER NOT NULL, program TEXT NOT NULL, input TEXT, input_length INTEGER NOT NULL, key TEXT NOT NULL, type TEXT NOT NULL, access TEXT, at TEXT, trace TEXT NOT NULL, verdict TEXT NOT NULL, why TEXT NOT NULL, runs INTEGER NOT NULL, finding_id INTEGER, lead_id INTEGER, rejected TEXT);
+      UPDATE native_builds SET status = 'failed', why = 'Delicti was closed while this was running.' WHERE status = 'running';`);
     // Nothing runs across a restart: a Bulk Sender run the app was closed on is stopped, not running.
     this.db.exec("UPDATE bulk_attacks SET status = 'stopped' WHERE status = 'running'");
   }
@@ -241,6 +249,34 @@ export class Store {
       ? this.db.prepare('SELECT * FROM approvals WHERE status = ? ORDER BY id DESC LIMIT 200').all(status)
       : this.db.prepare('SELECT * FROM approvals ORDER BY id DESC LIMIT 200').all();
     return (rows as any[]).map((r) => ({ ...r, params: JSON.parse(r.params) }));
+  }
+
+  // --- C and C++ builds and crashes
+  private buildRow = (r: any): NativeBuild => ({ id: r.id, ts: r.ts, author: r.author, source: r.source, recipe: JSON.parse(r.recipe), status: r.status, why: r.why, log: r.log, image: r.image, ended: r.ended, leadId: r.lead_id });
+  addBuild(b: { author: string; source: string; recipe: Recipe; leadId: number | null }): number {
+    return Number(this.db.prepare("INSERT INTO native_builds(ts, author, source, recipe, status, lead_id) VALUES(?, ?, ?, ?, 'running', ?)").run(Date.now(), b.author, b.source, JSON.stringify(b.recipe), b.leadId).lastInsertRowid);
+  }
+  endBuild(id: number, b: { status: 'ok' | 'failed'; why: string; log: string; image: string | null }) {
+    this.db.prepare('UPDATE native_builds SET status = ?, why = ?, log = ?, image = ?, ended = ? WHERE id = ?').run(b.status, b.why, b.log, b.image, Date.now(), id);
+  }
+  dropImage(id: number) { this.db.prepare('UPDATE native_builds SET image = NULL WHERE id = ?').run(id); }
+  listBuilds(): NativeBuild[] { return (this.db.prepare('SELECT * FROM native_builds ORDER BY id DESC LIMIT 200').all() as any[]).map(this.buildRow); }
+  getBuild(id: number): NativeBuild | null { const r = this.db.prepare('SELECT * FROM native_builds WHERE id = ?').get(id); return r ? this.buildRow(r) : null; }
+  private crashRow = (r: any): NativeCrash => ({ id: r.id, ts: r.ts, author: r.author, source: r.source, buildId: r.build_id, program: r.program, inputHash: r.input, inputLength: r.input_length, key: r.key, type: r.type, access: r.access, at: r.at ? JSON.parse(r.at) : null, trace: r.trace, verdict: r.verdict, why: r.why, runs: r.runs, findingId: r.finding_id, leadId: r.lead_id, rejected: r.rejected });
+  addCrash(c: { author: string; source: string; buildId: number; program: string; input: Buffer; crash: Crash; verdict: string; why: string; runs: number; leadId: number | null }): number {
+    return Number(this.db.prepare('INSERT INTO native_crashes(ts, author, source, build_id, program, input, input_length, key, type, access, at, trace, verdict, why, runs, lead_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(Date.now(), c.author, c.source, c.buildId, c.program, this.putBody(c.input), c.input.length, c.crash.key, c.crash.type, c.crash.access, c.crash.at ? JSON.stringify(c.crash.at) : null, c.crash.trace, c.verdict, c.why, c.runs, c.leadId).lastInsertRowid);
+  }
+  listCrashes(): NativeCrash[] { return (this.db.prepare('SELECT * FROM native_crashes ORDER BY id DESC LIMIT 500').all() as any[]).map(this.crashRow); }
+  getCrash(id: number): NativeCrash | null { const r = this.db.prepare('SELECT * FROM native_crashes WHERE id = ?').get(id); return r ? this.crashRow(r) : null; }
+  crashInput(id: number): Buffer { return this.getBody((this.db.prepare('SELECT input FROM native_crashes WHERE id = ?').get(id) as { input: string | null } | undefined)?.input ?? null); }
+  setCrashFinding(id: number, findingId: number) { this.db.prepare('UPDATE native_crashes SET finding_id = ? WHERE id = ?').run(findingId, id); }
+  /** Only the tester's review gets here. */
+  confirmCrash(findingId: number, proof: string, evidence: unknown) { this.db.prepare("UPDATE findings SET status = 'confirmed', proof = ?, evidence = ? WHERE id = ? AND kind = 'crash'").run(proof, JSON.stringify(evidence), findingId); }
+  /** The finding goes and the crash stays, with the reason, so the same one is not raised again. */
+  rejectCrash(findingId: number, why: string) {
+    this.db.prepare('UPDATE native_crashes SET rejected = ?, finding_id = NULL WHERE finding_id = ?').run(why, findingId);
+    this.db.prepare("DELETE FROM findings WHERE id = ? AND kind = 'crash' AND status = 'needs_review'").run(findingId);
   }
 
   // --- findings

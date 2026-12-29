@@ -1,3 +1,4 @@
+import { plain } from '../../../core/native/recipe';
 import { useEffect, useState } from 'react';
 import { act, app, hostOf, time, toast, useLive } from '../api';
 import type { ViewProps } from '../App';
@@ -72,6 +73,26 @@ export function FindingsView({ nav, go }: ViewProps) {
   );
 }
 
+/** Only the tester gets past "needs review", and only after checking the two things a replay cannot show. */
+function CrashReview({ id, back }: { id: number; back: () => void }) {
+  const [reaches, setReaches] = useState(false);
+  const [correct, setCorrect] = useState(false);
+  const [note, setNote] = useState('');
+  const decide = (p: object, then?: () => void) => act('native.review', { findingId: id, ...p }).then(then).catch((e) => toast(String(e.message ?? e)));
+  return (
+    <section className="fcard crash-review">
+      <h3>Your review</h3>
+      <label><input type="checkbox" checked={reaches} onChange={(e) => setReaches(e.target.checked)} />Real outside input can reach this code</label>
+      <label><input type="checkbox" checked={correct} onChange={(e) => setCorrect(e.target.checked)} />The test program uses the code the way it is meant to be used</label>
+      <textarea rows={2} aria-label="Note" value={note} maxLength={4000} onChange={(e) => setNote(e.target.value)} placeholder="How you know. Needed to reject it." />
+      <div className="btns">
+        <button className="btn primary" disabled={!reaches || !correct} onClick={() => decide({ decision: 'confirm', inputReachesIt: true, programIsCorrect: true, note })}>Confirm</button>
+        <button className="btn" disabled={!note.trim()} onClick={() => decide({ decision: 'reject', note }, back)}>Reject</button>
+      </div>
+    </section>
+  );
+}
+
 type Tab = 'overview' | 'evidence' | 'raw' | 'notes';
 
 export function FindingView({ id, back, go }: { id: number; back: () => void; go: ViewProps['go'] }) {
@@ -92,7 +113,7 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
   const retest = () => { setBusy(true); act('findings.retest', { id }).then((r) => toast(`Retest: ${r.result}. ${r.why}`)).catch((e) => toast(String(e.message ?? e))).finally(() => setBusy(false)); };
   const copyCurl = (requestId: number) => act('findings.curl', { requestId }).then((r) => navigator.clipboard.writeText(r.curl)).then(() => toast('Copied as a curl command. It holds the real session, so mind where you paste it.')).catch(() => toast('Could not copy.'));
   const saveNotes = (text: string) => { if (text !== notes) act('findings.annotate', { id, notes: text }).catch(() => {}); };
-  const tabs: [Tab, string, number?][] = [['overview', 'Overview'], ['evidence', 'Evidence', requests.length], ['raw', 'Raw traffic'], ['notes', 'Notes', notes ? 1 : undefined]];
+  const tabs: [Tab, string, number?][] = [['overview', 'Overview'], ['evidence', 'Evidence', requests.length], ...(f.kind === 'crash' ? [] : [['raw', 'Raw traffic'] as [Tab, string]]), ['notes', 'Notes', notes ? 1 : undefined]];
   const colHead = (r: any, i: number) => (
     <div className="ev-head">
       <span className="ev-who" title={labels[i]}>{labels[i] ?? `Request ${r.id}`}</span>
@@ -125,7 +146,7 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
             {first && <div className="fendpoint"><span className="method">{first.method}</span><code title={first.path}>{first.path}</code>{first.host && <span className="muted ellipsis" title={hostOf(first)}>{hostOf(first)}</span>}</div>}
           </div>
           <div className="fhead-actions">
-            {f.kind !== 'by-hand' && <button className="btn" disabled={busy} onClick={retest} title="Send the same requests again and check whether the proof is still there, for example after a fix"><Icon name="retest" size={14} className={busy ? 'spin' : ''} />{busy ? 'Retesting' : 'Retest'}</button>}
+            {f.kind !== 'by-hand' && f.kind !== 'crash' && <button className="btn" disabled={busy} onClick={retest} title="Send the same requests again and check whether the proof is still there, for example after a fix"><Icon name="retest" size={14} className={busy ? 'spin' : ''} />{busy ? 'Retesting' : 'Retest'}</button>}
             <button className="btn" onClick={() => exportReport([id], f.title)}><Icon name="export" size={14} />Export</button>
           </div>
         </div>
@@ -139,9 +160,10 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
           <section className="fcard">
             <h3>Proof</h3>
             <p className="proof-text">{f.proof}</p>
-            {f.status === 'needs_review' && <p className="callout"><Icon name="s-review" size={14} />Not confirmed: no fixed rule proved the data belongs to the owner. Check the responses yourself.</p>}
+            {f.status === 'needs_review' && f.kind !== 'crash' && <p className="callout"><Icon name="s-review" size={14} />Not confirmed: no fixed rule proved the data belongs to the owner. Check the responses yourself.</p>}
             {last && <p className={`callout ${last.result === 'fixed' ? 'good' : last.result === 'still there' ? 'bad' : ''}`}><Icon name="retest" size={14} /><span><b>Retested {time(last.ts)}: {last.result}.</b> {last.why}</span></p>}
           </section>
+          {f.kind === 'crash' && f.status === 'needs_review' && <CrashReview id={id} back={back} />}
           {f.agentOpinion && (
             <section className="fcard opinion">
               <h3><Icon name="agent" size={13} />Agent opinion, not proof</h3>
@@ -186,7 +208,8 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
               </section>
             ))}
           </div>
-        ) : <div className="blank"><Icon name="s-confirmed" size={22} /><b>Checked by hand</b><span>You confirmed this yourself, so there is no recorded comparison. The requests are on the lead.</span></div>
+        ) : f.kind === 'crash' ? <div className="ev-scroll"><pre className="crash-trace">{plain(f.evidence.trace ?? '')}</pre></div>
+          : <div className="blank"><Icon name="s-confirmed" size={22} /><b>Checked by hand</b><span>You confirmed this yourself, so there is no recorded comparison. The requests are on the lead.</span></div>
       )}
 
       {tab === 'raw' && (

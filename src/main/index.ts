@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { DockerSandbox } from '../core/native/sandbox.js';
 import { bringOldData } from '../core/oldName.js';
 import { isGithubUrl, sourceName } from '../core/source.js';
 import { BrowserLauncher, Callbacks, Engine, McpServer, Projects, Proxy, takeLock, TESTER, TokenStore, findBrowser } from '../core/index.js';
@@ -48,6 +49,7 @@ async function main() {
   const callbacks = new Callbacks(engine);
   const agent = new BuiltInAgent(engine, dataDir, safeStorage);
   engine.services.proxy = proxy;
+  engine.services.sandbox = new DockerSandbox();
   // Earlier versions kept one set of browser profiles for the one project there was.
   const oldProfiles = path.join(dataDir, 'profiles');
   if (fs.existsSync(oldProfiles) && !fs.existsSync(projects.profilesOf(projects.current.id))) { try { fs.renameSync(oldProfiles, projects.profilesOf(projects.current.id)); } catch { /* in use: leave it */ } }

@@ -26,4 +26,5 @@ Rules that are not yours to change:
 - `src/core/engine.ts` is the one place every action goes through. Scope, limits and approvals are enforced there, never in an interface.
 - `src/core` and `src/cli` must run in plain Node: never import Electron there.
 - A finding is confirmed only by a fixed rule or by the tester. Never add a way for an agent to confirm its own.
+- `src/core/native` builds C and C++ code in containers. Its real tests need Docker: `DELICTI_DOCKER=1 npx vitest run test/native.test.ts`. `scripts/practice-lib` has a planted bug.
 - `node scripts/vuln-lab.mjs` starts two vulnerable practice apps. `npm run bench` scores the agent on them and spends money on your model key; `-- --dry-run` does not.

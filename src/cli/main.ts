@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { INSTRUCTIONS } from '../core/mcp.js';
+import { plain, recipeText } from '../core/native/recipe.js';
 import type { ActionResult } from '../core/types.js';
 import { Client } from './client.js';
 import { startDaemon } from './daemon.js';
@@ -19,6 +20,7 @@ Start and stop
   start <address>        begin a test, or go on with an earlier one. This computer needs a port: http://localhost:3000
       --new              a new project instead of the earlier one      --name <text>
       --source <folder>  source code of the target, for you to read    --depth quick|thorough
+  start --source <folder>           C or C++ code only, with nothing to send requests to
   status                 what is open, what was found and what is left
   stop                   close the test. Everything is kept
   scope add|remove <address>
@@ -37,6 +39,11 @@ Test
   findings [id]          what was proved
   report [--out <file>]  a Markdown report
 
+C and C++ code (needs Docker)
+  build <recipe.json>    build the source in a sealed container. The first time, a person allows it
+  replay <program> <input file>     run one input in clean containers and see whether it crashes every time
+  crashes [id]           what crashed      --save <file>  the input that did it
+
 Everything else
   guide                  how to test with Delicti. Agents: read this first
       guide ai           the part on AI assistants and WebSockets
@@ -49,6 +56,7 @@ For a person, in a terminal of their own
   approve <address> [--days 1]      allow a target that is not on this computer
       --ci               print an approval for CI instead
   approve request <id>   let one waiting request through      approve requests <number>   raise the request limit
+  approve crash <finding id>        confirm a reproduced crash after checking it      --reject <why>
   approve change-others  let agents change records they did not create
 
 Exit codes: 0 done, 1 failed, 2 wrong use, 3 a person has to act, 4 findings (run only).
@@ -107,13 +115,14 @@ async function status() {
   const i = await c.running();
   if (!i?.active) { say('No test is open. Start one with: start http://localhost:3000'); return; }
   const [task, cov, found] = [need(await c.call('task_get')), need(await c.call('leads_coverage')), need<any[]>(await c.call('findings_list'))];
-  say(`Testing ${i.scope.join(', ')} (${i.depth}). Project: ${i.project.name}`);
+  say(`Testing ${i.scope.join(', ') || `the code of ${i.sources.join(', ')}`} (${i.depth}). Project: ${i.project.name}`);
   say(`Requests: ${task.used.requests} of ${task.limits.maxRequests}. Checks made: ${cov.made} of ${cov.total}.`);
   say(found.length ? `Findings:\n${found.map(findingLine).join('\n')}` : 'Findings: none yet.');
   const last = need<any>(await c.call('traffic_list', { limit: 3 }));
   const recent = (Array.isArray(last) ? last : last.requests ?? last.rows ?? []) as any[];
   if (recent.length === 3 && recent.every((r) => r.status === null)) say('The last 3 requests got no answer: the target may have stopped.');
-  if (!cov.total && !cov.left.length) say('Nothing was sent yet. Begin with: send GET /');
+  if (!i.scope.length) say('There is only code here, and nothing to send requests to. Begin with: build <recipe.json>. What goes in it: tools native_build');
+  else if (!cov.total && !cov.left.length) say('Nothing was sent yet. Begin with: send GET /');
   else say(cov.left.length ? `Left to do: ${cov.left.join(', ')}. See: coverage` : 'Nothing is left on the list of checks.');
   const wait = need<any[]>(await c.call('approvals_list', { status: 'pending' }));
   if (wait.length) say(`Waiting for a person: ${wait.map((a) => `request ${a.id} (${a.why})`).join('; ')}`);
@@ -230,15 +239,20 @@ ${INSTRUCTIONS.split('\n').filter((l) => !ONLY_AI.test(l)).join('\n')}
 const ONLY_AI = /^- (AI features|WebSockets):/;
 
 async function approve(args: string[]) {
-  const { values: v, positionals: [what, id] } = parse(args, { days: { type: 'string' }, ci: { type: 'boolean' } });
+  const { values: v, positionals: [what, id] } = parse(args, { days: { type: 'string' }, ci: { type: 'boolean' }, reject: { type: 'string' } });
   if (!what) throw new UsageError('approve <address>');
   if (what === 'request') {
     const n = int(id, 'The request number');
     const a = need<any[]>(await c.call('approvals_list')).find((x) => x.id === n);
     if (!a) throw new Error(`No waiting request ${n}.`);
-    await confirm(`An agent wants to: ${a.reason ?? a.action}\nIt waits because ${a.why}.\nTool: ${a.action}\n${JSON.stringify(a.params, null, 2).slice(0, 3000)}`, 'yes');
+    await confirm(`An agent wants to: ${plain(a.reason ?? a.action)}\nIt waits because ${a.why}.\nTool: ${a.action}\n${a.action === 'native.build' ? recipeText(a.params) : plain(JSON.stringify(a.params, null, 2))}`, 'yes');
     await c.control('decide', { id: n, approve: true });
     say(`Request ${n} is allowed once.`);
+  } else if (what === 'crash') {
+    const n = int(id, 'The finding number'), f = need<any>(await c.call('findings_get', { id: n }));
+    await confirm(v.reject !== undefined ? `Reject finding ${n}: ${f.title}\nBecause: ${v.reject}` : `Finding ${n}: ${f.title}\n${plain(f.evidence?.trace ?? '')}\n\nOnly confirm it if you checked both:\n- real outside input can reach this code\n- the test program uses the code the way it is meant to be used`, v.reject !== undefined ? 'reject' : 'confirmed');
+    await c.control('reviewCrash', { findingId: n, reject: v.reject });
+    say(v.reject !== undefined ? `Finding ${n} is rejected.` : `Finding ${n} is confirmed.`);
   } else if (what === 'requests') {
     const n = int(id, 'The number of requests');
     await confirm(`Agents may send up to ${n} requests in this test, counting those already sent.`, String(n));
@@ -301,6 +315,34 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     say(`${name} is ready. Send as them with: send GET / --as ${name}${v.marker ? '' : '\nNo marker was given. Add one with --marker, such as their email: without it nothing can be proved.'}`);
   },
   'access-test': accessTest,
+  async build(args) {
+    const { values: v, positionals: [file] } = parse(args, { reason: { type: 'string' }, lead: { type: 'string' }, approval: { type: 'string' } });
+    if (!file) throw new UsageError('build <recipe.json>. What goes in it: tools native_build');
+    let recipe: Record<string, unknown>;
+    try { recipe = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) { throw new UsageError(`${file} could not be read as JSON: ${(err as Error).message}`); }
+    const { buildId } = need(await c.call('native_build', { ...recipe, reason: v.reason ?? 'Build the source', ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
+    say(`Build ${buildId} started. The first one also prepares the compilers, which takes a few minutes.`);
+    for (;;) {
+      const b = need(await c.call('native_builds', { id: buildId, waitSeconds: 60, logLines: 60 }));
+      if (b.status === 'running') continue;
+      say(b.status === 'ok' ? `Build ${buildId}: ${b.why}` : `${b.log}\n\nBuild ${buildId} failed. ${b.why}`);
+      return b.status === 'ok' ? 0 : 1;
+    }
+  },
+  async replay(args) {
+    const { values: v, positionals: [program, file] } = parse(args, { build: { type: 'string' }, runs: { type: 'string' }, reason: { type: 'string' }, lead: { type: 'string' } });
+    if (!program || !file) throw new UsageError('replay <program> <input file>');
+    if (!fs.existsSync(file)) throw new UsageError(`There is no file ${file}.`);
+    const r = need(await c.call('native_replay', { program, base64: fs.readFileSync(file).toString('base64'), reason: v.reason ?? `Replay ${path.basename(file)}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...(v.runs ? { runs: int(v.runs, '--runs') } : {}), ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}) }));
+    say(`${r.verdict === 'reproduced' ? 'CRASH REPRODUCED, needs review' : r.verdict === 'no-crash' ? 'No crash' : `Not counted (${r.verdict})`}. ${r.why}${r.crashId ? `\nCrash ${r.crashId}${r.findingId ? `, finding ${r.findingId}` : ''}\n\n${r.trace}` : r.output ? `\n\n${r.output}` : ''}`);
+  },
+  async crashes(args) {
+    const { values: v, positionals: [id] } = parse(args, { save: { type: 'string' } });
+    if (!id) { const all = need<any[]>(await c.call('native_crashes')); say(all.length ? all.map((x) => `  ${String(x.id).padStart(3)}  ${x.verdict.padEnd(12)}  ${x.type}${x.at ? ` in ${x.at.fn} (${x.at.file}:${x.at.line})` : ''}${x.findingId ? `, finding ${x.findingId}` : x.rejected ? ', rejected' : ''}`).join('\n') : 'No crashes yet.'); return; }
+    const x = need(await c.call('native_crashes', { id: int(id, 'The crash number'), withInput: !!v.save }));
+    if (v.save) fs.writeFileSync(v.save, Buffer.from(x.base64, 'base64'));
+    say(`Crash ${x.id}: ${x.why}\nProgram ${x.program} of build ${x.buildId}. Input: ${x.inputLength} bytes, SHA-256 ${x.inputSha256}${v.save ? `, saved as ${v.save}` : ''}\n\n${x.trace}`);
+  },
   coverage: (args) => coverage(!!parse(args, { all: { type: 'boolean' } }).values.all),
   async findings(args) {
     const { positionals: [id] } = parse(args, {});

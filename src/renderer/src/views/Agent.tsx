@@ -1,3 +1,4 @@
+import { recipeText } from '../../../core/native/recipe';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { act, actionLabel, addSource, allowTargets, app, isAgent, reposIn, targetsIn, time, toast, useLive, useOutsideAgent, type Nav } from '../api';
 import type { ViewProps } from '../App';
@@ -315,13 +316,14 @@ function Waiting({ go, running, auto, onCount }: { go: (n: Nav) => void; running
     <>
       {approvals?.map((a) => (
         <div key={`a${a.id}`} className="ask">
-          <div className="ask-head">Needs your approval<div className="tags"><span className="chip warn">{/out of scope/.test(a.why) ? 'Reaches outside scope' : /sensitive/.test(a.why) ? 'Sensitive' : 'Changes data'}</span></div></div>
+          <div className="ask-head">Needs your approval<div className="tags"><span className="chip warn">{a.action === 'native.build' ? 'Runs code' : /out of scope/.test(a.why) ? 'Reaches outside scope' : /sensitive/.test(a.why) ? 'Sensitive' : 'Changes data'}</span></div></div>
           <div className="what">
             {/* What would be sent comes before the agent's own reason: on a short window the rest has to be scrolled to. */}
             <span className="warn-text">Why it asks: {a.why}.</span><br />
             <Author author={a.author} /> wants to {a.ask ? <><b className="mono">{a.ask.what}</b> on {a.ask.host}</> : <b>use {a.action}</b>}{a.reason ? <>. Its reason: {a.reason.replace(/[.]$/, '')}</> : ''}.
             {a.ask?.open && <> <a className="ref" onClick={() => go({ tool: a.ask.open.kind === 'tab' ? 'sender' : 'bulk', tabId: a.ask.open.id })}>See the full request</a></>}
           </div>
+          {a.action === 'native.build' && <pre className="ask-recipe">{recipeText(a.params)}</pre>}
           <div className="btns">
             <button className="btn primary" onClick={() => act('approvals.decide', { id: a.id, approve: true }).catch(() => {})}>Approve</button>
             <button className="btn ghost" onClick={() => act('approvals.decide', { id: a.id, approve: false }).catch(() => {})}>Deny</button>

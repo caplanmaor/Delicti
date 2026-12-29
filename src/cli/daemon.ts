@@ -4,7 +4,9 @@ import { Callbacks } from '../core/aiPack.js';
 import { Engine } from '../core/engine.js';
 import { takeLock } from '../core/lock.js';
 import { McpServer, TokenStore } from '../core/mcp.js';
+import { DockerSandbox } from '../core/native/sandbox.js';
 import { Projects } from '../core/projects.js';
+import { sourceName } from '../core/source.js';
 import { TESTER, type ScopeRule } from '../core/types.js';
 import { Approvals, parseTarget } from './targets.js';
 
@@ -21,19 +23,22 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
   if (!release) throw new Error(`Delicti is already open on ${dataDir}. Close its window, or run the stop command, and try again.`);
   const projects = new Projects(dataDir);
   const engine = new Engine(projects.pathOf(projects.current.id));
+  engine.services.sandbox = new DockerSandbox();
   const callbacks = new Callbacks(engine);
   const tokens = new TokenStore(dataDir);
   const approvals = new Approvals(dataDir);
   /** Set once a start command chose the project. Until then the one that was open last is only loaded, not in use. */
   let active = false, lastUse = Date.now();
 
-  const targetOf = () => { const r = engine.scope.include; return r.length ? `${labelOf(r[0])}${r.length > 1 ? ` +${r.length - 1}` : ''}` : null; };
+  /** A project with source code and nothing to send to is known by its code. */
+  const codeOf = (name: string) => `code: ${name}`;
+  const targetOf = () => { const r = engine.scope.include, s = engine.store.kvGet<{ name: string }[]>('sources', []); return r.length ? `${labelOf(r[0])}${r.length > 1 ? ` +${r.length - 1}` : ''}` : s.length ? codeOf(s[0].name) : null; };
   const nameProject = () => { const p = projects.current; engine.project = { id: p.id, name: p.name ?? p.target ?? 'New project' }; };
   const tester = async (name: string, params: unknown) => { const r = await engine.dispatch(TESTER, name, params); if (r.status !== 'ok') throw new Error(r.message ?? r.status); return r.result as any; };
   const use = (id: string) => { if (id !== projects.current.id) engine.open(projects.pathOf(projects.open(id).id)); active = true; nameProject(); };
   /** A project is reopened with the permission it has today, not the one it had when it was made. */
   const checkAll = (rules: ScopeRule[]) => { for (const r of rules) approvals.check(parseTarget(`${r.scheme ?? 'https'}://${r.host}${r.port ? `:${r.port}` : ''}`)); };
-  const info = () => ({ active, project: engine.project, target: targetOf(), scope: engine.scope.include.map(labelOf), file: projects.pathOf(projects.current.id), depth: engine.depth, callbacks: callbacks.port, pid: process.pid });
+  const info = () => ({ active, project: engine.project, target: targetOf(), scope: engine.scope.include.map(labelOf), sources: engine.store.kvGet<{ name: string }[]>('sources', []).map((s) => s.name), file: projects.pathOf(projects.current.id), depth: engine.depth, callbacks: callbacks.port, pid: process.pid });
 
   const ops: Record<string, (p: any) => unknown> = {
     info,
@@ -43,9 +48,10 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
       const mine = active && t && engine.scope.include.some((r) => labelOf(r) === t.label);
       if (active && t && !mine) throw new Error(`Already testing ${targetOf()}. To test ${t.url} as well, use: scope add ${t.url}. To test it on its own, run stop first.`);
       if (active && p.fresh) throw new Error('A test is open. Run stop first, then start --new.');
+      const code = !t && p.source ? codeOf(sourceName(p.source)) : null;
       if (!mine && !(active && !t)) {
-        const known = p.fresh ? undefined : t ? projects.list().find((x) => x.target === t.label || x.target?.startsWith(`${t.label} +`)) : projects.list().find((x) => x.target);
-        if (!t && !known) throw new Error('Nothing to continue. Say what to test, such as: start http://localhost:3000');
+        const known = p.fresh ? undefined : t ? projects.list().find((x) => x.target === t.label || x.target?.startsWith(`${t.label} +`)) : projects.list().find((x) => (code ? x.target === code : x.target));
+        if (!t && !known && !code) throw new Error('Nothing to continue. Say what to test, such as: start http://localhost:3000');
         if (known) {
           const was = projects.current.id;
           use(known.id);
@@ -53,11 +59,11 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
         } else {
           const blank = !engine.scope.include.length && !projects.current.target;
           use(blank ? projects.current.id : projects.create().id);
-          await tester('scope.set', { include: [t!.rule], exclude: [] });
+          if (t) await tester('scope.set', { include: [t.rule], exclude: [] });
         }
       }
       if (p.name) projects.rename(projects.current.id, p.name);
-      if (p.source) await tester('source.add', { path: path.resolve(p.source) });
+      if (p.source && !engine.store.kvGet<{ path: string }[]>('sources', []).some((s) => s.path === path.resolve(p.source!))) await tester('source.add', { path: path.resolve(p.source) });
       projects.note(targetOf()); nameProject();
       return info();
     },
@@ -81,6 +87,7 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
     // The command asks the person to type before it sends any of these.
     async limit(p: { maxRequests: number }) { await tester('task.setLimits', { ...engine.task.limits!, maxRequests: p.maxRequests }); return engine.task; },
     async changeOthers(p: { on: boolean }) { await tester('task.setChangeOthers', { on: p.on }); return {}; },
+    async reviewCrash(p: { findingId: number; reject?: string }) { await tester('native.review', p.reject !== undefined ? { findingId: p.findingId, decision: 'reject', note: p.reject } : { findingId: p.findingId, decision: 'confirm', inputReachesIt: true, programIsCorrect: true }); return {}; },
     async decide(p: { id: number; approve: boolean }) { await tester('approvals.decide', p); return {}; },
     stop() { setTimeout(() => { void stop(); }, 50); return {}; },
   };

@@ -1,0 +1,79 @@
+/** Reads what a sanitizer or the system says when a program crashes. Fixed rules only: nothing here asks a model. */
+export interface Frame { fn: string; file: string | null; line: number | null }
+export interface Crash {
+  /** Such as heap-buffer-overflow, or "signal SEGV" when no sanitizer spoke. */
+  type: string;
+  access: 'read' | 'write' | null;
+  frames: Frame[];
+  /** The first frame that is neither the sanitizer's nor the system's. */
+  at: Frame | null;
+  /** project: in the project's own code. test-program: in the program written to drive it. unknown: cannot be told. */
+  where: 'project' | 'test-program' | 'unknown';
+  /** Ran out of memory or time. Worth knowing, but not a memory error. */
+  resource: boolean;
+  /** Crashes with the same key are the same problem. */
+  key: string;
+  trace: string;
+}
+
+export const PROJECT_DIR = '/src/';
+/** Files the agent added live here, apart from the project, so a mistake in them is never blamed on it. */
+export const ADDED_DIR = '/delicti/';
+
+const RUNTIME = /^(__asan|__sanitizer|__interceptor|__ubsan|__msan|__lsan|___?interceptor|fuzzer::|_start$|__libc_|__GI_|raise$|abort$|__assert)/;
+const SIGNALS: Record<number, string> = { 132: 'ILL', 133: 'TRAP', 134: 'ABRT', 135: 'BUS', 136: 'FPE', 139: 'SEGV' };
+const ourFile = (f: Frame) => !!f.file && (f.file.startsWith(PROJECT_DIR) || f.file.startsWith(ADDED_DIR));
+
+/** `/src/a/../b.c` as `/src/b.c`, so a path cannot look like it is somewhere it is not. */
+const clean = (p: string) => { const out: string[] = []; for (const s of p.split('/')) { if (s === '..') out.pop(); else if (s && s !== '.') out.push(s); } return `/${out.join('/')}`; };
+
+/** The first stack after `from`: numbered frames up to the first line that is not one. */
+function stackAfter(lines: string[], from: number): Frame[] {
+  const out: Frame[] = [];
+  for (let i = from; i < lines.length && out.length < 64; i++) {
+    const m = /^\s*#(\d+)\s+0x[0-9a-f]+\s+(?:in\s+)?(.*)$/i.exec(lines[i]);
+    if (!m) { if (out.length) break; continue; }
+    if (Number(m[1]) !== out.length) break;
+    const at = /^(.*?)\s+(\/[^\s:]+):(\d+)(?::\d+)?$/.exec(m[2]);
+    out.push(at ? { fn: at[1].trim(), file: clean(at[2]), line: Number(at[3]) } : { fn: m[2].replace(/\s+\(.*$/, '').trim(), file: null, line: null });
+  }
+  return out;
+}
+
+export function parseCrash(output: string, exitCode: number | null): Crash | null {
+  const lines = output.replace(/\r/g, '').split('\n');
+  const start = lines.findIndex((l) => /^==\d+==\s*ERROR: \w+: /.test(l));
+  let type: string, access: Crash['access'] = null, frames: Frame[] = [], resource = false, trace = '';
+  if (start >= 0) {
+    const m = /ERROR: (\w+): ([\w-]+)(.*)$/.exec(lines[start])!;
+    type = m[2] === 'deadly' ? 'deadly-signal' : m[2] === 'SEGV' ? 'SEGV' : m[2];
+    resource = /^(out-of-memory|timeout|allocation-size-too-big|calloc-overflow)$/.test(type) || /^ALARM/.test(m[2]);
+    const about = lines.slice(start, start + 6).join('\n');
+    access = /\bWRITE\b/.test(about) ? 'write' : /\bREAD\b/.test(about) ? 'read' : null;
+    frames = stackAfter(lines, start + 1);
+    const end = lines.findIndex((l, i) => i > start && /^SUMMARY: /.test(l));
+    trace = lines.slice(start, end < 0 ? start + 60 : Math.min(end + 1, start + 80)).join('\n');
+  } else {
+    const signal = exitCode === null ? undefined : SIGNALS[exitCode];
+    if (!signal) return null;
+    type = `signal ${signal}`;
+    trace = lines.slice(-20).join('\n');
+  }
+  const at = frames.find((f) => !RUNTIME.test(f.fn) && ourFile(f)) ?? null;
+  const where = !at ? 'unknown' : at.file!.startsWith(PROJECT_DIR) ? 'project' : 'test-program';
+  const own = frames.filter((f) => !RUNTIME.test(f.fn) && ourFile(f)).slice(0, 3).map((f) => f.fn.replace(/\(.*$/, ''));
+  return { type, access, frames, at, where, resource, key: [type, access ?? '-', ...own].join('|'), trace: trace.slice(0, 12_000) };
+}
+
+export interface Verdict { verdict: 'reproduced' | 'test-program' | 'unplaced' | 'resource' | 'unstable' | 'no-crash'; why: string; crash: Crash | null }
+
+/** What several runs of the same input together show. Only the same crash every time, inside the project, counts as reproduced. */
+export function judgeRuns(runs: (Crash | null)[]): Verdict {
+  const hits = runs.filter((r): r is Crash => !!r), crash = hits[0] ?? null;
+  if (!crash) return { verdict: 'no-crash', why: `It did not crash in ${runs.length} runs.`, crash: null };
+  if (hits.length < runs.length || new Set(hits.map((h) => h.key)).size > 1) return { verdict: 'unstable', why: hits.length < runs.length ? `It crashed in ${hits.length} of ${runs.length} runs.` : 'It crashed every time, but not in the same place.', crash };
+  if (crash.resource) return { verdict: 'resource', why: 'It used up its memory or time. That is a limit being reached, not a memory error.', crash };
+  if (crash.where === 'test-program') return { verdict: 'test-program', why: `The crash is in the test program itself (${crash.at!.file}:${crash.at!.line}), so it says nothing about the project.`, crash };
+  if (crash.where === 'unknown') return { verdict: 'unplaced', why: 'It crashes every time, but the trace does not show where. Build with -g and the given CFLAGS, then replay it.', crash };
+  return { verdict: 'reproduced', why: `The same crash in ${runs.length} of ${runs.length} clean runs, in ${crash.at!.fn} (${crash.at!.file!.slice(PROJECT_DIR.length)}:${crash.at!.line}).`, crash };
+}

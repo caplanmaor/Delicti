@@ -1,0 +1,231 @@
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { SourceRoot } from '../source.js';
+import { SECRET_FILE } from '../source.js';
+import type { Program } from './recipe.js';
+
+export interface NativeLimits { memoryMb: number; cpus: number; diskMb: number; buildMinutes: number; replaySeconds: number; totalMinutes: number }
+export const DEFAULT_NATIVE_LIMITS: NativeLimits = { memoryMb: 2048, cpus: 2, diskMb: 4000, buildMinutes: 15, replaySeconds: 20, totalMinutes: 120 };
+
+export interface BuildJob { source: SourceRoot; script: string; files: Record<string, string>; programs: Program[]; hosts: string[]; limits: NativeLimits; signal: AbortSignal }
+export interface BuildResult { ok: boolean; why: string; log: string; image: string | null; skipped: string[]; refused: string[] }
+export interface RunResult { exitCode: number | null; output: string; ms: number; timedOut: boolean }
+
+/** Where C and C++ projects get their packages. Everything else is refused while building, and nothing is reachable afterwards. */
+export const PACKAGE_HOSTS = ['archive.ubuntu.com', 'security.ubuntu.com', 'ports.ubuntu.com', 'github.com', 'codeload.github.com', 'githubusercontent.com', 'pypi.org', 'files.pythonhosted.org', 'center2.conan.io'];
+
+const TOOLS_IMAGE = 'delicti-native:1';
+const TOOLS = `FROM ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang llvm lld libclang-rt-18-dev make cmake ninja-build autoconf automake libtool pkg-config bison flex git python3 ca-certificates curl patch xz-utils && rm -rf /var/lib/apt/lists/*
+`;
+const LABEL = ['--label', 'dev.delicti=1'];
+export const CFLAGS = '-g -O1 -fno-omit-frame-pointer -fsanitize=address';
+const ASAN = 'abort_on_error=0:exitcode=77:detect_leaks=0:symbolize=1:allocator_may_return_null=1:handle_abort=1';
+
+/** The only way out of a build container. It passes on requests to the listed hosts, and never to a private address. */
+const PROXY = `
+import asyncio, ipaddress, sys
+from urllib.parse import urlsplit
+ALLOW = sys.argv[1:]
+async def pipe(r, w):
+    try:
+        while True:
+            d = await r.read(65536)
+            if not d: break
+            w.write(d); await w.drain()
+    except Exception: pass
+    finally:
+        try: w.close()
+        except Exception: pass
+async def serve(r, w):
+    try:
+        head = await asyncio.wait_for(r.readuntil(b"\\r\\n\\r\\n"), 30)
+        first, *rest = head.decode("latin1").split("\\r\\n")
+        method, target, _ = first.split(" ", 2)
+        if method == "CONNECT":
+            host, port = target.rsplit(":", 1); port = int(port); want = 443
+        else:
+            u = urlsplit(target); host, port = u.hostname or "", u.port or 80; want = 80
+            if u.scheme != "http" or method not in ("GET", "HEAD"): port = 0
+        host = host.lower().rstrip(".")
+        if port != want or not any(host == a or host.endswith("." + a) for a in ALLOW):
+            print("REFUSED", host[:200], flush=True)
+            w.write(b"HTTP/1.1 403 Forbidden\\r\\nConnection: close\\r\\n\\r\\nNot a package site.\\n"); await w.drain(); w.close(); return
+        found = [i[4][0] for i in await asyncio.get_running_loop().getaddrinfo(host, port, type=1)]
+        ip = next((i for i in found if ipaddress.ip_address(i).is_global), None)
+        if not ip: raise OSError("no public address")
+        R, W = await asyncio.wait_for(asyncio.open_connection(ip, port), 20)
+        if method == "CONNECT":
+            w.write(b"HTTP/1.1 200 OK\\r\\n\\r\\n")
+        else:
+            path = (u.path or "/") + ("?" + u.query if u.query else "")
+            keep = [h for h in rest if h and not h.lower().startswith(("proxy-", "connection:", "host:"))]
+            W.write("\\r\\n".join([f"{method} {path} HTTP/1.1", f"Host: {host}", *keep, "Connection: close", "", ""]).encode("latin1"))
+        await asyncio.gather(pipe(r, W), pipe(R, w))
+    except Exception:
+        try: w.close()
+        except Exception: pass
+async def main():
+    s = await asyncio.start_server(serve, "0.0.0.0", 8899, limit=65536)
+    async with s: await s.serve_forever()
+asyncio.run(main())
+`;
+
+const MAX_LOG = 256 * 1024;
+interface Out { code: number | null; output: string; timedOut: boolean; ms: number }
+
+/** Runs docker itself. Arguments go as a list, never through a shell. */
+function docker(args: string[], o: { input?: Buffer | string; timeoutMs?: number; signal?: AbortSignal; onTimeout?: () => void } = {}): Promise<Out> {
+  return new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    const child = spawn('docker', args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    // The start says what was run and the end says what went wrong, so both are kept.
+    let head = '', tail = '', timedOut = false;
+    const take = (d: Buffer) => { const s = d.toString('utf8'); if (head.length < MAX_LOG / 4) head += s; else { tail += s; if (tail.length > MAX_LOG) tail = tail.slice(-MAX_LOG * 0.75); } };
+    child.stdout.on('data', take); child.stderr.on('data', take);
+    const end = () => { o.onTimeout?.(); child.kill(); };
+    const timer = o.timeoutMs ? setTimeout(() => { timedOut = true; end(); }, o.timeoutMs) : null;
+    o.signal?.addEventListener('abort', end, { once: true });
+    child.on('error', (err: NodeJS.ErrnoException) => reject(new Error(err.code === 'ENOENT' ? 'Docker is not installed, and this needs it. Install Docker, then try again.' : err.message)));
+    child.on('close', (code) => { if (timer) clearTimeout(timer); o.signal?.removeEventListener('abort', end); resolve({ code, output: head + tail, timedOut, ms: Date.now() - t0 }); });
+    child.stdin.on('error', () => {});
+    child.stdin.end(o.input ?? '');
+  });
+}
+async function must(args: string[], o: Parameters<typeof docker>[1] = {}): Promise<string> {
+  const r = await docker(args, { timeoutMs: 120_000, ...o });
+  if (r.code !== 0) throw new Error(`docker ${args[0]} failed: ${r.output.trim().slice(-600) || `exit code ${r.code}`}`);
+  return r.output.trim();
+}
+
+/** What every container that runs somebody else's code gets, whatever it is for. */
+export function lockedDown(l: NativeLimits, pids: number): string[] {
+  return ['--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', `${l.memoryMb}m`, '--memory-swap', `${l.memoryMb}m`, '--cpus', String(l.cpus), '--pids-limit', String(pids), '--ulimit', 'core=0', ...LABEL];
+}
+
+/** The arguments for one clean run: no network, nothing writable but a small /tmp, no privileges, no other user's files. */
+export function replayArgs(image: string, name: string, p: Program, l: NativeLimits): string[] {
+  return ['run', '--rm', '-i', '--init', '--name', name, '--network', 'none', '--read-only', '--tmpfs', '/tmp:rw,size=256m', '--user', '65534:65534', '--workdir', '/tmp', '--log-driver', 'none',
+    '-e', `ASAN_OPTIONS=${ASAN}`, '-e', 'HOME=/tmp', ...lockedDown(l, 64), image, 'bash', '-c', 'cat > /tmp/input && exec "$@"', 'replay', p.path, ...p.args.map((a) => a.replaceAll('{input}', '/tmp/input'))];
+}
+
+/** Copies the source for a container, so the build works on a copy. Files that hold secrets and links that lead outside stay behind. */
+export function stage(root: SourceRoot, to: string): { skipped: string[]; scripts: string[] } {
+  const base = fs.realpathSync(root.path), skipped: string[] = [], scripts: string[] = [];
+  let files = 0, bytes = 0;
+  const go = (dir: string, out: string, rel: string, depth: number) => {
+    if (depth > 40) return;
+    fs.mkdirSync(out, { recursive: true });
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.name === '.git' || e.name === 'node_modules') continue;
+      let from = path.join(dir, e.name);
+      if (SECRET_FILE.test(e.name)) { skipped.push(r); continue; }
+      if (e.isSymbolicLink()) {
+        try { from = fs.realpathSync(from); } catch { skipped.push(r); continue; }
+        if (!from.startsWith(base + path.sep) || !fs.statSync(from).isFile() || SECRET_FILE.test(path.basename(from))) { skipped.push(r); continue; }
+      } else if (e.isDirectory()) { go(from, path.join(out, e.name), r, depth + 1); continue; } else if (!e.isFile()) continue;
+      bytes += fs.statSync(from).size;
+      if (++files > 60_000 || bytes > 1_000_000_000) throw new Error('This source is too large to copy (60,000 files or 1 GB).');
+      const data = fs.readFileSync(from);
+      const script = data.length > 2 && data[0] === 0x23 && data[1] === 0x21;
+      if (script) scripts.push(r);
+      // A clone made on Windows may give scripts line endings that stop them running on Linux.
+      fs.writeFileSync(path.join(out, e.name), script && data.includes('\r\n') ? data.toString('latin1').replaceAll('\r\n', '\n') : data, script ? 'latin1' : undefined);
+    }
+  };
+  go(base, to, '', 0);
+  return { skipped, scripts };
+}
+
+export interface Sandbox {
+  build(job: BuildJob): Promise<BuildResult>;
+  run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult>;
+  hasImage(image: string): Promise<boolean>;
+  removeImage(image: string): Promise<void>;
+}
+
+export class DockerSandbox implements Sandbox {
+  /** Delicti's own compilers, made once from the fixed recipe above. */
+  private async tools(signal: AbortSignal) {
+    const up = await docker(['version', '--format', '{{.Server.Os}}'], { timeoutMs: 20_000 });
+    if (up.code !== 0) throw new Error('Docker is not running. Start it, then try again.');
+    if (!up.output.includes('linux')) throw new Error('Docker is set to Windows containers. Switch it to Linux containers, then try again.');
+    if (!(await this.hasImage(TOOLS_IMAGE))) await must(['build', '-q', '-t', TOOLS_IMAGE, ...LABEL, '-'], { input: TOOLS, timeoutMs: 20 * 60_000, signal });
+  }
+
+  async hasImage(image: string) { return (await docker(['image', 'inspect', '-f', 'ok', image], { timeoutMs: 20_000 })).code === 0; }
+  async removeImage(image: string) { await docker(['image', 'rm', image], { timeoutMs: 60_000 }); }
+
+  async build(job: BuildJob): Promise<BuildResult> {
+    const id = randomBytes(5).toString('hex'), l = job.limits;
+    const net = `delicti-net-${id}`, proxy = `delicti-proxy-${id}`, box = `delicti-build-${id}`, image = `delicti-target:${id}`;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-build-'));
+    const kill = () => { void docker(['kill', box], { timeoutMs: 20_000 }).catch(() => {}); };
+    let log = '', watch: ReturnType<typeof setInterval> | undefined, skipped: string[] = [];
+    const fail = async (why: string): Promise<BuildResult> => ({ ok: false, why, log, image: null, skipped, refused: await this.refused(proxy) });
+    try {
+      await this.tools(job.signal);
+      const staged = stage(job.source, path.join(tmp, 'src'));
+      skipped = staged.skipped;
+      fs.mkdirSync(path.join(tmp, 'delicti'));
+      for (const [name, text] of Object.entries(job.files)) {
+        const at = path.join(tmp, 'delicti', name);
+        fs.mkdirSync(path.dirname(at), { recursive: true });
+        fs.writeFileSync(at, text);
+      }
+      fs.writeFileSync(path.join(tmp, 'scripts'), staged.scripts.map((s) => `/src/${s}\0`).join(''));
+      if (job.signal.aborted) return fail('Stopped.');
+
+      await must(['network', 'create', '--internal', ...LABEL, net]);
+      await must(['run', '-d', '--name', proxy, ...LABEL, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only', '--memory', '128m', '--pids-limit', '64', '--user', '65534:65534', TOOLS_IMAGE, 'python3', '-I', '-c', PROXY, ...job.hosts]);
+      await must(['network', 'connect', '--alias', 'proxy', net, proxy]);
+      // Installing packages needs root inside the container and these few rights. It is still a container with no way out but the proxy.
+      await must(['create', '--name', box, '--network', net, '--dns', '127.0.0.1', ...lockedDown(l, 1024), ...['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'SETGID', 'SETUID'].flatMap((c) => ['--cap-add', c]), TOOLS_IMAGE, 'sleep', 'infinity']);
+      for (const d of ['src', 'delicti', 'scripts']) await must(['cp', path.join(tmp, d), `${box}:/${d}`], { timeoutMs: 300_000 });
+      await must(['start', box]);
+      await must(['exec', box, 'bash', '-c', 'xargs -0 -r chmod +x < /scripts; rm -f /scripts']);
+
+      let why = '';
+      watch = setInterval(() => {
+        void docker(['container', 'inspect', '--size', '-f', '{{.SizeRw}}', box], { timeoutMs: 30_000 }).then((r) => { if (Number(r.output) > l.diskMb * 1_000_000 && !why) { why = `The build used more than its ${l.diskMb} MB of disk.`; kill(); } }).catch(() => {});
+      }, 5000);
+      const via = 'http://proxy:8899';
+      const env = { http_proxy: via, https_proxy: via, HTTP_PROXY: via, HTTPS_PROXY: via, CC: 'clang', CXX: 'clang++', CFLAGS, CXXFLAGS: CFLAGS, FUZZER: '-fsanitize=address,fuzzer', ASAN_OPTIONS: ASAN, DEBIAN_FRONTEND: 'noninteractive' };
+      const ran = await docker(['exec', '-i', '--workdir', '/src', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), box, 'bash', '-euo', 'pipefail', '-c', job.script], { timeoutMs: l.buildMinutes * 60_000, signal: job.signal, onTimeout: kill });
+      clearInterval(watch);
+      log = ran.output;
+      if (job.signal.aborted) return fail('Stopped.');
+      if (ran.timedOut) return fail(`The build took more than its ${l.buildMinutes} minutes.`);
+      if (why) return fail(why);
+      if (ran.code !== 0) return fail(ran.code === 137 ? `The build was ended, most likely for using more than its ${l.memoryMb} MB of memory.` : `The build script ended with exit code ${ran.code}.`);
+      for (const p of job.programs) if ((await docker(['exec', box, 'test', '-x', p.path], { timeoutMs: 20_000 })).code !== 0) return fail(`The build finished, but there is no program at ${p.path}.`);
+      await must(['exec', box, 'chmod', '-R', 'a+rX', '/src', '/delicti'], { timeoutMs: 300_000 });
+      await must(['stop', '-t', '1', box]);
+      await must(['commit', '--change', 'LABEL dev.delicti=1', box, image], { timeoutMs: 600_000 });
+      return { ok: true, why: `Built ${job.programs.map((p) => p.name).join(', ')}.`, log, image, skipped, refused: await this.refused(proxy) };
+    } finally {
+      clearInterval(watch);
+      await docker(['rm', '-f', box, proxy], { timeoutMs: 60_000 }).catch(() => {});
+      await docker(['network', 'rm', net], { timeoutMs: 60_000 }).catch(() => {});
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  /** Hosts the build asked for and did not get, so that a failure can be explained. */
+  private async refused(proxy: string): Promise<string[]> {
+    const r = await docker(['logs', proxy], { timeoutMs: 20_000 }).catch(() => null);
+    return r?.code === 0 ? [...new Set([...r.output.matchAll(/^REFUSED ([\w.-]+)/gm)].map((m) => m[1]))].slice(0, 20) : [];
+  }
+
+  async run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult> {
+    const name = `delicti-replay-${randomBytes(5).toString('hex')}`;
+    const kill = () => { void docker(['kill', name], { timeoutMs: 20_000 }).catch(() => {}); };
+    const r = await docker(replayArgs(image, name, p, l), { input, timeoutMs: l.replaySeconds * 1000 + 3000, signal, onTimeout: kill });
+    if (r.code === 125) throw new Error(`Docker could not start the program: ${r.output.trim().slice(-400)}`);
+    return { exitCode: r.timedOut ? null : r.code, output: r.output, ms: r.ms, timedOut: r.timedOut };
+  }
+}
