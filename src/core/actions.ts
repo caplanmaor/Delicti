@@ -549,18 +549,18 @@ export function registerActions(e: Engine) {
         const row: (typeof results)[number] = { requestId: rec.id, method: rec.method, url, verdict: j.verdict, reasons: j.reasons, sends };
         if (j.verdict === 'confirmed' || j.verdict === 'needs_review') {
           // One finding per endpoint: order 3301 and order 3302 are the same problem, shown once with both listed.
-          const endpoint = `${where(rec)}${endpointOf(rec.path.split('?')[0])}`;
+          const endpoint = `${where(rec)}${endpointOf(rec.path)}`;
           const same = e.store.listFindings().find((f) => f.kind === 'idor' && f.status === j.verdict && (f.evidence as { endpoint?: string }).endpoint === endpoint);
           if (same) {
             const ev = same.evidence as { also?: string[] };
-            if (!(ev.also ?? []).includes(url) && !same.title.endsWith(rec.path.split('?')[0])) e.store.setFindingEvidence(same.id, { ...ev, also: [...(ev.also ?? []), url].slice(0, 50) });
+            if (!(ev.also ?? []).includes(url) && !same.title.endsWith(`${rec.path.split('?')[0]}${/\?.*/.exec(endpointOf(rec.path))?.[0] ?? ''}`)) e.store.setFindingEvidence(same.id, { ...ev, also: [...(ev.also ?? []), url].slice(0, 50) });
             row.findingId = same.id;
             results.push(row);
             continue;
           }
           row.findingId = e.store.addFinding({
             author: actorLabel(actor), kind: 'idor',
-            title: `${j.verdict === 'confirmed' ? 'Broken access control' : 'Possible broken access control'}: ${where(rec)}${rec.path.split('?')[0]}`,
+            title: `${j.verdict === 'confirmed' ? 'Broken access control' : 'Possible broken access control'}: ${where(rec)}${rec.path.split('?')[0]}${/\?.*/.exec(endpointOf(rec.path))?.[0] ?? ''}`,
             status: j.verdict, proof: j.reasons.join(' '),
             evidence: { owner: p.owner, other: p.other, sends, markersFound: j.markersFound, similarity: j.similarity, objectIds: findObjectIds(rec), endpoint },
             requestIds: [a.id, b.id, anon.id], leadId: ctx.leadId,

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { callTool, Engine, TESTER } from '../src/core/index.js';
 import { boxAt, telling, tryOf } from '../src/core/appBox.js';
 import { ScriptDoor } from '../src/core/scriptDoor.js';
+import { endpointOf, normalizeEndpoint } from '../src/core/leads.js';
 import { movesOf } from '../src/core/steer.js';
 
 let e: Engine, server: http.Server, port: number, door: ScriptDoor, open = true, seen: { url: string; headers: http.IncomingHttpHeaders; body: Buffer }[];
@@ -77,6 +78,22 @@ describe('scripts that send through Delicti', () => {
     expect((await through(at('/mixed'))).body.toString('latin1')).not.toContain(SESSION);
     const gone = await through(at('/drop'));
     expect([gone.status, gone.headers['x-delicti']]).toEqual([504, 'no-answer']);
+  });
+});
+
+describe('apps with one address for everything', () => {
+  it('have an endpoint for each command, and no other query makes one', () => {
+    expect(endpointOf('/json.htm?type=command&param=getusers&idx=4')).toBe('/json.htm?param=getusers');
+    expect(normalizeEndpoint('http://x:1/json.htm?param=getusers')).toBe('/json.htm?param=getusers');
+    for (const q of ['?q=getusers', '?action=17', '?param=../x', '?']) expect(endpointOf(`/a/7${q}`)).toBe('/a/{id}');
+  });
+  it('keep the conversation of a protocol inside the app when a request is sent as a user', async () => {
+    const login = await through(at('/login'));
+    await call('access_adoptSession', { name: 'bob', requestId: Number(login.headers['x-delicti-request']) });
+    await through(at('/mcp'), { headers: { 'x-delicti-as': 'bob', 'mcp-session-id': 'conversation-123456', 'x-auth-token': 'somebody-elses-token' } });
+    expect(seen[1].headers['mcp-session-id']).toBe('conversation-123456');
+    expect(seen[1].headers['x-auth-token']).toBeUndefined();
+    expect(seen[1].headers.cookie).toBe(`sid=${SESSION}`);
   });
 });
 

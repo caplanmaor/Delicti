@@ -54,17 +54,22 @@ export function isWithin(leads: Lead[], id: number | null, ancestor: number): bo
 const ID_SEGMENT = /^(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|[A-Za-z0-9_-]{24,})$/i;
 export const STATIC = /\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|eot|otf|mp4|webm|mp3|wasm)$/i;
 
+/** Some apps answer everything at one address and say in the query what to do, as in `/json.htm?param=getusers`. Each command is an endpoint of its own. */
+const COMMAND = /^(param|action|cmd|command|do|op|operation|func|function|method|rquest|ajax_action)$/i;
+const commandOf = (query: string) => { for (const [k, v] of new URLSearchParams(query)) if (COMMAND.test(k) && /^[a-z][a-z_.-]{2,40}$/i.test(v)) return `?${k}=${v}`; return ''; };
+
 /** One endpoint for every record: `/api/orders/1001` and `/api/orders/2002` are both `/api/orders/{id}`. */
 export function endpointOf(path: string): string {
   const clean = path.split(/[?#]/)[0] || '/';
   const parts = clean.split('/').map((seg) => (ID_SEGMENT.test(seg) ? '{id}' : seg));
   const out = parts.join('/');
-  return out.length > 1 && out.endsWith('/') ? out.slice(0, -1) : out;
+  const at = path.indexOf('?');
+  return `${out.length > 1 && out.endsWith('/') ? out.slice(0, -1) : out}${at < 0 ? '' : commandOf(path.slice(at + 1).split('#')[0])}`;
 }
 /** Tidies an endpoint someone typed, so it lines up with the ones worked out from traffic. */
 export function normalizeEndpoint(text: string): string {
   let t = text.trim().replace(/^[A-Z]+\s+/, '');
-  try { if (/^https?:\/\//i.test(t)) t = new URL(t).pathname; } catch { /* keep as typed */ }
+  try { if (/^https?:\/\//i.test(t)) { const u = new URL(t); t = `${u.pathname}${u.search}`; } } catch { /* keep as typed */ }
   if (!t.startsWith('/')) t = `/${t}`;
   return endpointOf(t.replace(/\{[^}/]*\}|:[A-Za-z_]+/g, '{id}'));
 }

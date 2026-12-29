@@ -23,7 +23,8 @@ function asUser(e: Engine, raw: string, target: { host: string; port: number }, 
   const gap = /\r?\n\r?\n/.exec(raw);
   const head = gap ? raw.slice(0, gap.index) : raw;
   const body = gap ? raw.slice(gap.index + gap[0].length) : '';
-  const lines = head.split(/\r?\n/).filter((l, i) => i === 0 || !isAuthHeader(l.slice(0, l.indexOf(':')).trim().toLowerCase()));
+  // The session of the MCP protocol says which conversation this is, not who somebody is. Without it such a server answers nothing.
+  const lines = head.split(/\r?\n/).filter((l, i) => { const h = l.slice(0, l.indexOf(':')).trim().toLowerCase(); return i === 0 || h === 'mcp-session-id' || !isAuthHeader(h); });
   for (const [k, v] of Object.entries(auth)) lines.push(`${k}: ${v}`);
   return `${lines.join('\n')}\n\n${body}`;
 }
