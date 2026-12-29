@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import type { ActionResult } from '../core/types.js';
 import { infoFile, type DaemonInfo } from './daemon.js';
@@ -13,17 +14,21 @@ export class Client {
   private async post(where: string, body: unknown): Promise<any> {
     const d = this.read();
     if (!d) throw new Error('Delicti is not running. Start a test first, such as: start http://localhost:3000');
-    let res: Response;
+    let res: { status: number; text: string };
     try {
-      res = await fetch(`http://127.0.0.1:${d.port}${where}`, { method: 'POST', headers: { authorization: `Bearer ${d.token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      // Not fetch: that gives up after five minutes without an answer, and a build or a script can wait longer than that.
+      res = await new Promise((resolve, reject) => {
+        const q = http.request({ host: '127.0.0.1', port: d.port, path: where, method: 'POST', headers: { authorization: `Bearer ${d.token}`, 'content-type': 'application/json' } }, (r) => { const b: Buffer[] = []; r.on('data', (x) => b.push(x)).on('end', () => resolve({ status: r.statusCode!, text: Buffer.concat(b).toString('utf8') })).on('error', reject); });
+        q.on('error', reject); q.end(JSON.stringify(body));
+      });
     } catch (err) {
-      const code = (err as { cause?: { code?: string } }).cause?.code;
+      const code = (err as { code?: string }).code;
       if (code === 'ECONNREFUSED') throw new Error('Delicti is not running any more. Run start to go on where it stopped.');
       throw new Error(`The connection to Delicti was lost (${code ?? (err as Error).message}). The work may still be going on: check with status.`);
     }
     if (res.status === 401) throw new Error('Delicti is not running any more. Run start to go on where it stopped.');
-    if (!res.ok) throw new Error(`Delicti answered ${res.status}.`);
-    return res.json();
+    if (res.status < 200 || res.status > 299) throw new Error(`Delicti answered ${res.status}.`);
+    return JSON.parse(res.text);
   }
   async control(op: string, params: unknown = {}): Promise<any> {
     const r = await this.post('/control', { op, params });
@@ -39,7 +44,11 @@ export class Client {
   /** What the person watching said, for whoever runs this command. */
   readonly said = new Set<string>();
   async call(name: string, args: Record<string, unknown> = {}): Promise<ActionResult> {
-    const r = JSON.parse((await this.rpc('tools/call', { name, arguments: args })).content[0].text) as ActionResult & { fromTester?: { said: string }[] };
+    // Silence for minutes looks like a fault. Say what it waits for.
+    const tell = /^native_(script|replay|measure|sameCause)$/.test(name) ? setTimeout(() => { void this.control('jobs').then((j: { running: string[]; waiting: string[] }) => { if (j.waiting.length) process.stderr.write(`Waiting for a free place. Running now: ${j.running.join(', ')}. To end a fuzzing run early and keep what it found: fuzz --stop <run>\n`); }).catch(() => {}); }, 4000) : null;
+    let text: string;
+    try { text = (await this.rpc('tools/call', { name, arguments: args })).content[0].text; } finally { if (tell) clearTimeout(tell); }
+    const r = JSON.parse(text) as ActionResult & { fromTester?: { said: string }[] };
     for (const s of r.fromTester ?? []) this.said.add(s.said);
     return r;
   }

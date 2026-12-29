@@ -205,20 +205,26 @@ export function registerNative(e: Engine) {
       files: z.array(z.object({ name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,80}$/), base64: z.string().max(MAX_INPUT * 1.4) })).max(50).default([]),
       buildId: z.number().int().optional().describe('Default: the latest build that worked.'), source: z.string().optional(),
       seconds: z.number().int().min(1).max(300).default(60),
+      shows: z.object({ title: z.string().trim().min(8).max(160).describe('The problem, as a finding is titled.'), text: z.string().trim().min(4).max(300).describe('Words the script prints only when the problem is there, written by the program under test where possible.'), why: z.string().trim().min(10).max(2000).describe('What is wrong, with file and line, how outside input gets there, and what the control does differently.') }).optional().describe('Record a problem that is not a crash as a finding. The script then runs 3 more times, where the text has to come out every time, and once with DELICTI_CONTROL=1 set, where it must not: have the script leave out the attack then. The finding waits for the tester\'s review.'),
     }),
     asIs: ['script', 'files'],
-    description: 'Run a script of your own in a clean container that holds what a build made, with no network. The quickest way to try many inputs or many suspicions in one go: make the inputs in Python, run the programs on each, print what happened. It can also compile a small program against the built library. Nothing it prints becomes a finding: replay the input that crashed to record it.',
+    description: 'Run a script of your own in a clean container that holds what a build made, with no way out. For programs that talk to each other it has the addresses 10.9.0.1 to 10.9.0.4 and fd00::1 to fd00::4 with multicast, so a server, a client and an attacker can each be a host of their own. The quickest way to try many inputs or many suspicions in one go: make the inputs in Python, run the programs on each, print what happened. It can also compile a small program against the built library. An input that crashed is recorded with native.replay. Any other problem it proves, such as a skipped check or a secret handed out, is recorded with `shows`.',
     run: (en, p, actor, reason, ctx) => {
       const build = p.buildId ? en.store.getBuild(p.buildId) : en.store.listBuilds().find((b) => b.status === 'ok' && b.image && (!p.source || b.source === p.source));
       if (!build?.image || build.status !== 'ok') throw new Error(p.buildId ? `Build ${p.buildId} cannot be used. Build it again.` : 'There is no working build yet. Use native.build first.');
       const image = build.image;
-      return en.compute(`script ${Date.now().toString(36)}`, (p.seconds + 15) / 60, async (signal, limits) => {
+      return en.compute(`script ${Date.now().toString(36)}`, ((p.shows ? 4 : 1) * (p.seconds + 15)) / 60, async (signal, limits) => {
         if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
-        const r = await sandbox().script(image, p.script, p.files.map((f) => ({ name: f.name, data: Buffer.from(f.base64, 'base64') })), p.seconds, limits, signal);
-        if (signal.aborted) throw new BlockedError('It was stopped.');
+        const files = p.files.map((f) => ({ name: f.name, data: Buffer.from(f.base64, 'base64') })), go = async (control: boolean) => { const x = await sandbox().script(image, `${control ? 'export DELICTI_CONTROL=1\n' : ''}${p.script}`, files, p.seconds, limits, signal); if (signal.aborted) throw new BlockedError('It was stopped.'); return x; };
+        const r = await go(false), said = p.shows?.text;
+        let missing = said && !r.output.includes(said) ? 'The text did not come out.' : '', control: typeof r | null = null;
+        for (let n = 2; said && !missing && n <= 3; n++) if (!(await go(false)).output.includes(said)) missing = `The text came out in run 1, but not in run ${n}.`;
+        if (said && !missing) { control = await go(true); if (control.output.includes(said)) missing = 'The text also came out in the control run, with DELICTI_CONTROL=1, so it does not show the problem.'; else if (!control.output.trim()) missing = 'The control run, with DELICTI_CONTROL=1, printed nothing, so it shows nothing. Have it do the same without the attack, and print what happened.'; }
         return () => {
+          let findingId: number | null = null;
+          if (p.shows && !missing) findingId = recordShown(en, actor, build, { ...p.shows, script: p.script, files: p.files, seconds: p.seconds, output: r.output, control: control!.output, leadId: ctx.leadId });
           const roundId = roundFor(en, actor, ctx.leadId, reason); if (roundId) en.store.countReplay(roundId);
-          return { result: { exitCode: r.exitCode, timedOut: r.timedOut, seconds: Number((r.ms / 1000).toFixed(1)), output: r.output.length > 30_000 ? `${r.output.slice(0, 15_000)}\n[...]\n${r.output.slice(-15_000)}` : r.output, files: r.files.map((f) => ({ name: f.name, base64: f.data.toString('base64') })) }, detail: r.timedOut ? `ended after ${p.seconds} seconds` : `exit code ${r.exitCode}` };
+          return { result: { ...(p.shows ? { findingId, recorded: missing ? `Nothing was recorded. ${missing}` : `Finding ${findingId}, needs review.` } : {}), exitCode: r.exitCode, timedOut: r.timedOut, seconds: Number((r.ms / 1000).toFixed(1)), output: r.output.length > 30_000 ? `${r.output.slice(0, 15_000)}\n[...]\n${r.output.slice(-15_000)}` : r.output, files: r.files.map((f) => ({ name: f.name, base64: f.data.toString('base64') })) }, detail: r.timedOut ? `ended after ${p.seconds} seconds` : `exit code ${r.exitCode}` };
         };
       }).then((done) => done());
     },
@@ -304,9 +310,9 @@ export function registerNative(e: Engine) {
       seeds.push(...store.lastCorpus(build.source, p.program));
       const roundId = roundFor(en, actor, ctx.leadId, reason);
       const id = store.addFuzz({ author: actorLabel(actor), source: build.source, buildId: build.id, program: p.program, minutes: p.minutes, leadId: ctx.leadId, roundId });
-      const work = en.compute(`fuzzing ${id}`, p.minutes + TRIAGE_MINUTES, async (signal, limits) => {
+      const work = en.compute(`fuzzing ${id}`, p.minutes + TRIAGE_MINUTES, async (signal, limits, end) => {
         if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
-        const r = await sandbox().fuzz(image, prog, seeds, seconds, limits, signal, (s) => { if (!signal.aborted) { store.fuzzStats(id, s); en.changed('native'); } }, dictionaryFor(en, build.source, ctx.leadId));
+        const r = await sandbox().fuzz(image, prog, seeds, seconds, limits, signal, (s) => { if (!signal.aborted) { store.fuzzStats(id, s); en.changed('native'); } }, dictionaryFor(en, build.source, ctx.leadId), end);
         if (signal.aborted) throw new BlockedError('It was stopped.');
         if (!r.started) return () => { store.endFuzz(id, { status: 'failed', why: `${p.program} did not run as a fuzzer. Link it with $FUZZER and give it LLVMFuzzerTestOneInput, then read the log.`, stats: r.stats, log: r.log, crashIds: [], corpus: [] }); };
         // What each printed says which are the same. That only picks one of each to replay: it is the clean replay that counts.
@@ -317,16 +323,16 @@ export function registerNative(e: Engine) {
         return () => {
           const results = judged.map((j) => record(en, { actor, build, program: p.program, ...j, leadId: ctx.leadId, roundId }));
           const good = results.filter((x) => x.verdict === 'reproduced').length, left = r.crashes.length - looked.length + groups.size - judged.length;
-          const why = [!r.crashes.length ? 'It found no crash. That is not proof that there is none.' : `${r.crashes.length} crashing input${r.crashes.length === 1 ? '' : 's'}, ${good} different crash${good === 1 ? '' : 'es'} reproduced in the project.`,
+          const why = [end.aborted ? 'It was stopped early.' : '', !r.crashes.length ? 'It found no crash. That is not proof that there is none.' : `${r.crashes.length} crashing input${r.crashes.length === 1 ? '' : 's'}, ${good} different crash${good === 1 ? '' : 'es'} reproduced in the project.`,
             left > 0 ? `${left} ${left === 1 ? 'was' : 'were'} not looked at.` : '', r.stats.reached < 10 ? 'It reached very little code, so this says next to nothing. Check the test program and give it starting inputs.' : ''].filter(Boolean).join(' ');
           store.endFuzz(id, { status: 'done', why, stats: r.stats, log: r.log, crashIds: results.flatMap((x) => (x.crashId ? [x.crashId] : [])), corpus: r.corpus, reached: r.reached && reachedIn(build.altered, r.reached) });
           en.changed('leads');
         };
-      });
+      }, true);
       void work.then((done) => done()).catch((err) => {
         try { store.endFuzz(id, { status: 'failed', why: err instanceof Error ? err.message : String(err), stats: null, log: '', crashIds: [], corpus: [] }); } catch { /* closed */ }
       }).finally(() => en.changed('native'));
-      return { result: { fuzzId: id, status: 'running', ...(en.queued ? { note: `As many run as may at once. ${en.queued} waiting for a place.` } : {}), startingInputs: seeds.length, next: `native.fuzzing with id ${id} and waitSeconds says how it goes` }, detail: `fuzzing ${id}` };
+      return { result: { fuzzId: id, status: 'running', ...(en.jobList.waiting.includes(`fuzzing ${id}`) ? { note: `It waits for a place. Running now: ${en.jobList.running.join(', ')}.` } : {}), startingInputs: seeds.length, next: `native.fuzzing with id ${id} and waitSeconds says how it goes` }, detail: `fuzzing ${id}` };
     },
   });
 
@@ -426,8 +432,14 @@ export function registerNative(e: Engine) {
     description: 'The tester confirms a reproduced crash, after checking that real outside input can reach it and that the test program uses the code correctly, or rejects it. Tester only.',
     run: (en, p, actor) => {
       const f = en.store.getFinding(p.findingId);
-      if (!f || f.kind !== 'crash') throw new Error(`Finding ${p.findingId} is not a crash.`);
+      if (!f || (f.kind !== 'crash' && f.kind !== 'shown')) throw new Error(`Finding ${p.findingId} is neither a crash nor shown by a script.`);
       if (f.status === 'confirmed') throw new Error('That one is already confirmed.');
+      if (f.kind === 'shown') {
+        if (p.decision === 'confirm') en.store.confirmCrash(f.id, `${f.proof.replace(SHOWN_UNCONFIRMED, '')} The tester checked that real outside input can reach it, and that the script uses the code correctly.${p.note ? ` ${p.note}` : ''}`, { ...(f.evidence as object), ...(p.severity ? { severity: p.severity } : {}), byTester: true, review: { ts: Date.now(), note: p.note } });
+        else { en.store.kvSet('rejectedShown', [...en.store.kvGet<{ key: string; why: string }[]>('rejectedShown', []), { key: shownKey((f.evidence as Shown).title), why: p.note }]); en.store.dropShown(f.id); }
+        en.changed('findings', 'access', 'leads');
+        return {};
+      }
       const seen = en.store.getCrash((f.evidence as { crashId: number }).crashId);
       if (p.decision === 'confirm') en.store.confirmCrash(f.id, `${seen?.why ?? ''} The tester checked that real outside input can reach it, and that the test program uses the code correctly.${p.note ? ` ${p.note}` : ''}`.trim(), { ...(f.evidence as object), ...(p.severity ? { severity: p.severity } : {}), byTester: true, review: { ts: Date.now(), note: p.note } });
       else {
@@ -443,7 +455,7 @@ export function registerNative(e: Engine) {
   e.define({
     name: 'native.stop', tool: 'native', effect: 'draft', hidden: noSource,
     schema: z.object({ fuzzId: z.number().int().optional(), buildId: z.number().int().optional() }),
-    description: 'Stop one fuzzing run or one build, such as a run that no longer reaches anything new. What a stopped run found is lost, so let one with crashes end by itself.',
+    description: 'Stop one fuzzing run or one build, such as a run that no longer reaches anything new. A stopped fuzzing run still hands over what it found, which takes up to two minutes.',
     run: (en, p) => {
       if ((p.fuzzId === undefined) === (p.buildId === undefined)) throw new Error('Name one: fuzzId or buildId.');
       const what = p.fuzzId !== undefined ? `fuzzing ${p.fuzzId}` : `build ${p.buildId}`;
@@ -469,14 +481,35 @@ export function registerNative(e: Engine) {
 }
 
 export const describe = (type: string, access: string | null) => {
-  const plain: Record<string, string> = { 'heap-buffer-overflow': 'Heap buffer overflow', 'stack-buffer-overflow': 'Stack buffer overflow', 'global-buffer-overflow': 'Global buffer overflow', 'heap-use-after-free': 'Use after free', 'attempting-double-free': 'Double free', attempting: 'Bad free', 'stack-overflow': 'Stack overflow', SEGV: 'Invalid memory access' };
+  const plain: Record<string, string> = { 'heap-buffer-overflow': 'Heap buffer overflow', 'stack-buffer-overflow': 'Stack buffer overflow', 'global-buffer-overflow': 'Global buffer overflow', 'heap-use-after-free': 'Use after free', 'attempting-double-free': 'Double free', attempting: 'Bad free', 'stack-overflow': 'Stack overflow', SEGV: 'Invalid memory access', ABRT: 'Abort', 'signal ABRT': 'Abort' };
   return `${plain[type] ?? type.replace(/-/g, ' ')}${access ? ` (${access})` : ''}`;
 };
 
 /** What a run ran out of, if anything. */
 const spentOf = (r: Measured, crash: Crash | null, l: NativeLimits): 'time' | 'memory' | null => (r.timedOut || crash?.type === 'timeout' ? 'time' : /^(out-of-memory|allocation-size-too-big|calloc-overflow)$/.test(crash?.type ?? '') || (r.exitCode === -9 && r.peakMb > l.memoryMb / 2) || r.peakMb >= l.memoryMb * 0.9 ? 'memory' : null);
+const SHOWN_UNCONFIRMED = ' Not confirmed: somebody has to read the script, and check that real outside input can reach this and that the script uses the code correctly.';
+/** A problem that is not a crash, as a script of the agent showed it. */
+export interface Shown { title: string; text: string; script: string; files: { name: string; base64: string }[]; seconds: number; buildId: number; trace: string; control: string }
+const shownKey = (title: string) => title.toLowerCase().replace(/\W+/g, ' ').trim();
+const ends = (s: string, n = 6000) => (s.length > n ? `${s.slice(0, n / 2)}\n[...]\n${s.slice(-n / 2)}` : s);
+/** The same title again replaces the older one, as long as nobody reviewed it. */
+function recordShown(en: Engine, actor: Actor, build: NativeBuild, p: { title: string; text: string; why: string; script: string; files: Shown['files']; seconds: number; output: string; control: string; leadId: number | null }): number {
+  const no = en.store.kvGet<{ key: string; why: string }[]>('rejectedShown', []).find((x) => x.key === shownKey(p.title));
+  if (no) throw new BlockedError(`The tester already looked at this one and rejected it: ${no.why}`);
+  if (p.files.reduce((n, f) => n + f.base64.length, 0) > 2_800_000) throw new Error('To record this, the files with the script may be 2 MB at most, since they are kept with the finding.');
+  const evidence: Shown = { title: p.title, text: p.text, script: p.script, files: p.files, seconds: p.seconds, buildId: build.id, trace: ends(p.output), control: ends(p.control) };
+  const proof = `A script of the agent printed "${p.text}" in 3 of 3 clean runs, and not in a control run without the attack.${SHOWN_UNCONFIRMED}`, title = p.title;
+  const same = en.store.listFindings().find((f) => f.kind === 'shown' && shownKey((f.evidence as Shown).title) === shownKey(title));
+  if (same?.status === 'confirmed') return same.id;
+  const id = same?.id ?? en.store.addFinding({ author: actorLabel(actor), kind: 'shown', status: 'needs_review', leadId: p.leadId, requestIds: [], title, proof, evidence });
+  if (same) en.store.setFindingEvidence(id, { ...(same.evidence as object), ...evidence });
+  else en.placeFinding(id, [], p.leadId, actor);
+  en.store.setFindingOpinion(id, `${actorLabel(actor)}: ${p.why}`);
+  en.changed('findings', 'access', 'leads');
+  return id;
+}
 const UNCONFIRMED = ' Not confirmed: somebody has to check that real outside input can reach it, and that the test program uses the code correctly.';
-const titleOf = (c: Crash) => (!c.at && c.inLibrary ? `${describe(c.type, c.access)}: ${c.inLibrary.fn.replace(/\(.*$/, '')} in the library ${c.inLibrary.lib}` : `${describe(c.type, c.access)}: ${c.at!.fn.replace(/\(.*$/, '')} in ${c.at!.file!.replace(/^\/src\//, '')}:${c.at!.line}`);
+const titleOf = (c: Crash) => (!c.at && c.inLibrary ? `${describe(c.type, c.access)}: ${c.inLibrary.fn.replace(/\(.*$/, '')} in the library ${c.inLibrary.lib}` : `${describe(c.type, c.access)}${c.said ? `, "${c.said.slice(0, 60)}"` : ''}: ${c.at!.fn.replace(/\(.*$/, '')} in ${c.at!.file!.replace(/^\/src\//, '')}${c.at!.line ? `:${c.at!.line}` : ''}`);
 
 /** A file, or the files directly in a folder, to start fuzzing from. */
 function readSeeds(root: SourceRoot, rel: string): Buffer[] {

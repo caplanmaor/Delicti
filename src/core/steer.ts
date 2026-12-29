@@ -123,7 +123,7 @@ export function movesOf(e: Engine): Move[] {
   if (again) add(`Go back to area ${again.id} (${again.title})`, again.again[0], `research_dig id=${again.id}`, `dig ${again.id} "<question>"`);
   if (web && !areas.length && sources.some((s) => { try { return codeFiles(s, 40).length > 5; } catch { return false; } })) add('Test the C or C++ code behind the web pages', 'What the web side passes on is parsed by code that can have memory errors, which requests alone seldom show.', 'research_guide', 'guide code');
   if (!web && areas.length) { const f = filesOf(e); if (f.left.length) add(`Survey the ${f.left.length} source files nobody has looked at`, `Such as ${f.left.slice(0, 3).map((x) => x.file).join(', ')}.`, 'research_map', 'research'); }
-  if (!web && sources.length && !areas.length) add('Survey the code and pick areas', 'Find where outside input enters and follow it.', 'research_guide', 'guide code');
+  if (!web && sources.length && !areas.length && !ideas.length) add('Survey the code and pick areas', 'Find where outside input enters and follow it.', 'research_guide', 'guide code');
   if (!out.length || (findings.length && out.length < 4)) add('Write the report', out.length ? 'It says plainly what was not checked.' : 'Nothing is left on the list.', 'findings_report', 'report --out <file>');
   return out.slice(0, 4);
 }

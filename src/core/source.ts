@@ -25,6 +25,7 @@ export function sourceName(from: string): string {
 
 /**
  * Copies a public GitHub repository into Delicti's own folder, with its history: past fixes say where to look. Nothing in it is built or run.
+ * Line endings stay as the project has them: Git on Windows changes them otherwise, and builds on Linux break.
  * No submodules, since the project itself says where they come from (partsNotThere names them), no symlinks, and no prompt for credentials: a private repository fails instead of asking.
  */
 export async function cloneSource(url: string, dataDir: string): Promise<{ path: string; origin: string; fresh: boolean }> {
@@ -37,7 +38,7 @@ export async function cloneSource(url: string, dataDir: string): Promise<{ path:
   const part = fs.mkdtempSync(`${dest}.part-`);
   try {
     await new Promise<void>((resolve, reject) => {
-      execFile('git', ['-c', 'core.symlinks=false', '-c', 'core.longpaths=true', 'clone', '--quiet', '--', origin, part], { timeout: 900_000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      execFile('git', ['-c', 'core.symlinks=false', '-c', 'core.longpaths=true', 'clone', '--quiet', '-c', 'core.autocrlf=false', '--', origin, part], { timeout: 900_000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
         (err, _out, stderr) => (err ? reject(new Error((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'Git is not installed, so the repository cannot be copied. Install Git, or download the code and add the folder.' : (stderr.trim().split('\n').pop() || err.message))) : resolve()));
     });
     fs.renameSync(part, dest);

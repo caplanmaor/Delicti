@@ -9,7 +9,7 @@ import { signInUser } from './actions3.js';
 import { CHECKS, coverageOf, unfinishedWork, type Check } from './coverage.js';
 import { CFLAGS } from './native/sandbox.js';
 import { areasOf, filesOf, lines } from './native/research.js';
-import type { AgentView, SameCause } from './native/actions.js';
+import type { AgentView, SameCause, Shown } from './native/actions.js';
 import { rate, SEVERITIES, severityOf, type Severity } from './severity.js';
 import { readable } from './zip.js';
 import { ideasOf } from './ideas.js';
@@ -19,7 +19,7 @@ export { SEVERITIES, severityOf, type Severity };
 interface Extra { agent?: AgentView; sameCause?: SameCause[];  severity?: Severity; notes?: string; retests?: Retest[]; owner?: string; other?: string; markersFound?: string[]; labels?: string[]; also?: string[] }
 export interface Retest { ts: number; result: 'still there' | 'fixed' | 'unclear'; why: string; requestIds: number[] }
 
-const KIND: Record<string, string> = { stopped: 'The app can be stopped', idor: 'Broken access control', stored: 'Stored input (stored XSS)', reflection: 'Reflected input (reflected XSS)', redirect: 'Open redirect', exposure: 'Sensitive data exposed', crash: 'Memory error', 'by-hand': 'Verified by the tester', leak: 'Data leak through an assistant (prompt injection)', callback: 'Target contacts a given address (server-side request forgery)', 'prompt-leak': 'Hidden instructions revealed' };
+const KIND: Record<string, string> = { stopped: 'The app can be stopped', idor: 'Broken access control', stored: 'Stored input (stored XSS)', reflection: 'Reflected input (reflected XSS)', redirect: 'Open redirect', exposure: 'Sensitive data exposed', crash: 'Memory error', shown: 'Shown by a script', 'by-hand': 'Verified by the tester', leak: 'Data leak through an assistant (prompt injection)', callback: 'Target contacts a given address (server-side request forgery)', 'prompt-leak': 'Hidden instructions revealed' };
 const extra = (f: Finding) => (f.evidence ?? {}) as Extra;
 const hostKey = (r: { host: string; port: number }) => `${r.host}:${r.port}`;
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -133,9 +133,16 @@ function crashSteps(e: Engine, f: Finding): string[] {
     '3. Run it', '', ...fence(`${prog?.path ?? c.program} ${(prog?.args ?? ['{input}']).map((a) => a.replaceAll('{input}', 'input')).join(' ')}`, 'sh'), '### The crash', '', ...fence(c.trace)];
 }
 
+/** What a script showed, with the script itself, so that somebody else can run it. */
+function shownSteps(f: Finding): string[] {
+  const x = f.evidence as Shown;
+  return ['### Steps to reproduce', '', `1. Build the source as in "Build ${x.buildId}" below.`, ...(x.files.length ? [`2. Put ${x.files.length > 1 ? 'these files' : 'this file'} next to the script`, '', ...x.files.flatMap((file) => { const data = Buffer.from(file.base64, 'base64'), text = data.toString('utf8'); return data.length <= 20_000 && !text.includes('\ufffd') && !text.includes('\0') ? [`\`${file.name}\``, '', ...fence(text)] : data.length <= 3000 ? fence(`echo '${file.base64}' | base64 -d > ${file.name}`, 'sh') : [`\`${file.name}\` is too large to print here (${data.length} bytes, SHA-256 \`${createHash('sha256').update(data).digest('hex')}\`). It is kept with the finding.`, '']; })] : []),
+    `${x.files.length ? 3 : 2}. Run the script with bash. With \`DELICTI_CONTROL=1\` it leaves out the attack.`, '', ...fence(x.script, 'sh'), '### What it printed', '', ...fence(x.trace), '### What the control printed', '', ...fence(x.control)];
+}
+
 /** Everything needed to build the test programs again without Delicti, once for each build a finding needs. */
 function buildsOf(e: Engine, all: Finding[]): string[] {
-  const builds = [...new Set(all.filter((f) => f.kind === 'crash').flatMap((f) => crashOf(e, f)?.buildId ?? []))].map((id) => e.store.getBuild(id)).filter((b) => !!b);
+  const builds = [...new Set(all.flatMap((f) => (f.kind === 'crash' ? crashOf(e, f)?.buildId ?? [] : f.kind === 'shown' ? (f.evidence as Shown).buildId : [])))].map((id) => e.store.getBuild(id)).filter((b) => !!b);
   return builds.flatMap((b) => {
     const files = Object.entries(b.recipe.files);
     return [`## Build ${b.id}`, '', `Built from \`${b.source}\` on Ubuntu 24.04 with clang, in \`/src\`, with \`CC=clang\`, \`CFLAGS="${CFLAGS}"\` and \`FUZZER="-fsanitize=address,fuzzer"\`.`, '',
@@ -150,7 +157,7 @@ function saidOf(e: Engine, f: Finding): string[] {
   return [
     ...(x.sameCause?.length ? ['### Other crashes with the same cause', '', 'Grouped by the agent.', '', ...x.sameCause.map((s) => `- ${clean(s.title)} (crash ${s.crashId}): ${clean(s.why).replace(/\.?$/, ".")} ${s.checked}`), ''] : []),
     ...(f.agentOpinion ? ['### The agent\'s explanation', '', 'Written by the agent. Delicti did not check it.', '', clean(f.agentOpinion.replace(/^agent:[^:]*: /, '')), ''] : []),
-    ...(f.kind === 'crash' ? [`Already known: ${known ? `${{ public: 'yes', 'not-found': 'nothing found', unchecked: 'not checked' }[known.state]}. ${clean(known.where)}` : 'not checked.'}`, '', ...(!known && maybeKnown(e, f).length ? [`Reports that name the same code: ${maybeKnown(e, f).slice(0, 4).map((k) => clean(`${k.ref} (${k.state}): ${k.title}`)).join('; ')}`, ''] : [])] : []),
+    ...(f.kind === 'crash' || f.kind === 'shown' ? [`Already known: ${known ? `${{ public: 'yes', 'not-found': 'nothing found', unchecked: 'not checked' }[known.state]}. ${clean(known.where)}` : 'not checked.'}`, '', ...(!known && maybeKnown(e, f).length ? [`Reports that name the same code: ${maybeKnown(e, f).slice(0, 4).map((k) => clean(`${k.ref} (${k.state}): ${k.title}`)).join('; ')}`, ''] : [])] : []),
   ];
 }
 
@@ -163,7 +170,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
   const out: string[] = [`# Security test report${e.project ? `: ${e.project.name}` : ''}`, '', `Date: ${day}  `, ...(scope === 'not set' && code.length ? [`Source code: ${code.map((x) => x.name).join(', ')}  `] : [`In scope: ${scope}  `]), `Findings: ${all.length}${ids ? '' : ' confirmed'}${unproven.count ? `, ${unproven.count} not confirmed` : ''}`, ''];
   if (!all.length) return [...out, 'No confirmed findings.', '', ...unproven.lines, ...(ids ? [] : [...suspectedOf(e), ...coveredOf(e), ...researchedOf(e), ...lookedUpOf(e)])].join('\n');
   out.push('| # | Severity | Finding | How it was confirmed |', '|---|---|---|---|');
-  for (const f of all) out.push(`| ${f.id} | ${cap(severityOf(f))} | ${f.title.replace(/\|/g, '\\|')} | ${f.status !== 'confirmed' ? 'Not confirmed' : f.kind === 'by-hand' || f.kind === 'crash' ? 'By the tester' : 'By a fixed proof rule'} |`);
+  for (const f of all) out.push(`| ${f.id} | ${cap(severityOf(f))} | ${f.title.replace(/\|/g, '\\|')} | ${f.status !== 'confirmed' ? 'Not confirmed' : f.kind === 'by-hand' || f.kind === 'crash' || f.kind === 'shown' ? 'By the tester' : 'By a fixed proof rule'} |`);
   out.push('');
   for (const f of all) {
     const x = extra(f);
@@ -174,6 +181,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
     out.push(...saidOf(e, f));
     if (x.notes) out.push('### Notes', '', x.notes, '');
     if (f.kind === 'crash') out.push(...crashSteps(e, f));
+    if (f.kind === 'shown') out.push(...shownSteps(f).map((s) => e.redactor.redactText(s)));
     if (f.kind === 'stopped') out.push('### The end of its log', '', ...fence(e.redactor.redactText((f.evidence as { log?: string }).log ?? '')));
     if (reqs.length) {
       out.push('### Steps to reproduce', '');
@@ -231,6 +239,7 @@ export function registerReportActions(e: Engine) {
       if (!f) throw new Error(`No finding ${p.id}`);
       const x = extra(f);
       const recs = replayed(e, f);
+      if (f.kind === 'shown') throw new BlockedError('This is checked again by building the fixed source and running the same script: native.build, then native.script.');
       if (f.kind === 'crash') throw new BlockedError('A crash is checked again by building the fixed source and replaying the same input: native.build, then native.replay.');
       if (f.kind === 'stopped') throw new BlockedError('Send its request again with the Request Sender. If the app stops again, that is counted on this finding.');
       if (f.kind === 'by-hand' || !recs.length) throw new BlockedError('This finding was confirmed by hand, so there is no rule to run again. Check it yourself.');

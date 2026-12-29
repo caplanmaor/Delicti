@@ -152,7 +152,7 @@ describe('an app that falls over', () => {
   it.skipIf(!process.env.DELICTI_DOCKER)('is started again, and the request is kept with the end of the log', async () => {
     const name = `delicti-test-${process.pid}`, free = await new Promise<number>((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => r(p)); }); });
     const code = 'import http.server,os,signal\nclass H(http.server.BaseHTTPRequestHandler):\n stuck=0\n def do_POST(s): s.do_GET()\n def do_GET(s):\n  if s.path=="/late": __import__("threading").Timer(1,lambda:os._exit(139)).start()\n  while "loop" in s.path or H.stuck: H.stuck=1; __import__("time").sleep(1)\n  if "die" in s.path: print("Fatal signal 11",flush=True); os._exit(139)\n  s.send_response(200); s.end_headers(); s.wfile.write(b"ok")\nhttp.server.ThreadingHTTPServer(("",80),H).serve_forever()';
-    execFileSync('docker', ['run', '-d', '--name', name, '-p', `127.0.0.1:${free}:80`, 'delicti-native:1', 'python3', '-c', code]);
+    execFileSync('docker', ['run', '-d', '--name', name, '-p', `127.0.0.1:${free}:80`, 'delicti-native:2', 'python3', '-c', code]);
     try {
       await expect(boxAt(name, 1)).rejects.toThrow(/does not serve port 1/);
       e.store.kvSet('appBox', await boxAt(name, free));

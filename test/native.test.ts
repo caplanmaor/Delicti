@@ -25,6 +25,13 @@ describe('reading a crash', () => {
     expect(c).toMatchObject({ type: 'heap-buffer-overflow', access: 'write', where: 'project', at: { fn: 'read_name', file: '/src/src/tinymsg.c', line: 13 } });
     expect(c.key).toBe('heap-buffer-overflow|write|read_name|tinymsg_parse|LLVMFuzzerTestOneInput');
     expect(parseCrash(asan(IN_LIB).replaceAll('0x5', '0x6').replace(':13:51', ':14:2'), 77)!.key).toBe(c.key);
+    // Two exceptions that end in the same place are two problems, and the same one with other numbers is one.
+    const abort = (what: string) => parseCrash(`12:01 [fatal] caught exception, what: ${what}\n${asan(['raise signal/../sysdeps/posix/raise.c:26:13', 'app::start() /src/src/app.cpp'], 'ABRT').replace('WRITE of size 1 at 0x50200000005b thread T0\n', '')}`, 77)!;
+    expect(abort('bad cast 7')).toMatchObject({ where: 'project', said: 'bad cast 7', at: { fn: 'app::start()' }, trace: expect.stringContaining('what: bad cast 7') });
+    expect(abort('bad cast 7').key).toBe(abort('bad cast 12').key);
+    expect(abort('bad cast 7').key).not.toBe(abort('length_error').key);
+    // Without a line the file still says where it is, and the next frame is not taken for it.
+    expect(parseCrash(asan(IN_LIB).replace('tinymsg.c:13:51', 'tinymsg.c'), 77)).toMatchObject({ key: c.key, at: { fn: 'read_name', file: '/src/src/tinymsg.c', line: null } });
     expect(parseCrash('all fine\n', 0)).toBeNull();
     expect(parseCrash('usage: x\n', 1)).toBeNull();
   });
@@ -271,6 +278,48 @@ describe('building and replaying, with the container stood in for', () => {
     expect(seeded[1]).toEqual(['kept']);
     expect((await call('native_fuzz', { program: 'parse', minutes: 0.1, seeds: ['../../package.json'] })).status).not.toBe('ok');
   });
+  it('records what a script shows only when it comes out every time and not in the control run', async () => {
+    let n = 0, say: (control: boolean, n: number) => string = (control) => (control ? 'refused' : 'read the diary');
+    e.services.sandbox = { ...e.services.sandbox!, script: async (_i, script) => ({ exitCode: 0, output: say(script.startsWith('export DELICTI_CONTROL=1\n'), ++n), ms: 5, timedOut: false, files: [] }) };
+    await build();
+    const shows = { title: 'A guest reads the diary of the owner', text: 'read the diary', why: 'diary.c:12 does not ask who is reading.' }, go = (o = {}) => call('native_script', { script: './poc', shows: { ...shows, ...o } });
+    say = (_c, k) => (k === 3 ? 'nothing' : 'read the diary');
+    expect((await go()).result).toMatchObject({ findingId: null, recorded: expect.stringContaining('not in run 3') });
+    say = () => 'read the diary';
+    expect((await go()).result.recorded).toMatch(/also came out in the control run/);
+    say = (c) => (c ? '' : 'read the diary');
+    expect((await go()).result.recorded).toMatch(/printed nothing/);
+    expect(e.store.listFindings()).toEqual([]);
+    say = (c) => (c ? 'refused' : 'read the diary');
+    const id = (await go()).result.findingId;
+    // The same one again is the same finding.
+    expect((await go({ title: 'A guest reads the diary, of the owner' })).result.findingId).toBe(id);
+    expect(e.store.getFinding(id)).toMatchObject({ kind: 'shown', status: 'needs_review', proof: expect.stringMatching(/3 of 3 clean runs, and not in a control run.*Not confirmed/) });
+    // An agent cannot confirm it.
+    expect((await call('native_review', { findingId: id, decision: 'confirm', inputReachesIt: true, programIsCorrect: true })).status).not.toBe('ok');
+    expect(e.store.getFinding(id)!.status).toBe('needs_review');
+    await e.dispatch(TESTER, 'native.review', { findingId: id, decision: 'confirm', inputReachesIt: true, programIsCorrect: true });
+    expect(e.store.getFinding(id)).toMatchObject({ status: 'confirmed', proof: expect.not.stringContaining('Not confirmed') });
+    const md = (await call('findings_report', {})).result;
+    expect(JSON.stringify(md)).toMatch(/By the tester.*\.\/poc.*What the control printed.*refused.*Build 1/s);
+    const other = (await go({ title: 'Something else that is wrong' })).result.findingId;
+    await e.dispatch(TESTER, 'native.review', { findingId: other, decision: 'reject', note: 'That is how it is meant.' });
+    expect(e.store.getFinding(other)).toBeNull();
+    expect(await go({ title: 'Something else that is wrong' })).toMatchObject({ status: 'blocked', message: expect.stringContaining('That is how it is meant.') });
+  });
+  it('leaves a place free next to fuzzing, and keeps what a stopped run found', async () => {
+    await build();
+    e.services.sandbox = { ...e.services.sandbox!, fuzz: async (_i, _p, _s, _t, _l, signal, _o, _w, end) => { await new Promise((r) => { signal.addEventListener('abort', r); end!.addEventListener('abort', r); }); return found; } };
+    await e.dispatch(TESTER, 'native.setLimits', { parallel: 2 });
+    for (let i = 0; i < 2; i++) await call('native_fuzz', { program: 'parse', minutes: 1 });
+    expect(e.jobList).toEqual({ running: ['fuzzing 1'], waiting: ['fuzzing 2'] });
+    expect((await call('native_script', { script: 'x' })).status).toBe('ok');
+    await call('native_stop', { fuzzId: 1 });
+    expect((await call('native_fuzzing', { id: 1, waitSeconds: 5 })).result).toMatchObject({ status: 'done', why: expect.stringContaining('It was stopped early.'), stats: { runs: 100 } });
+    expect(e.jobList.running).toEqual(['fuzzing 2']);
+    await call('native_stop', { fuzzId: 2 });
+    expect((await call('native_fuzzing', { id: 2, waitSeconds: 5 })).result.status).toBe('done');
+  });
   it('holds to so many jobs at a time, the time limit and take over', async () => {
     let free!: () => void;
     hold = new Promise((r) => { free = r; });
@@ -501,6 +550,23 @@ describe.skipIf(!process.env.DELICTI_DOCKER)('for real, in Docker', () => {
     expect(e.store.lastCorpus('practice-lib', 'parse').length).toBeGreaterThan(1);
     expect(f.stats.steady).toBe(true);
     console.log(f.stats, f.why, f.testProgram);
+  });
+  it('gives a script hosts of its own to play with, and no way out', async () => {
+    await build();
+    const py = `import socket\na=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);a.bind(('10.9.0.1',5000));b=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);b.bind(('10.9.0.2',0));b.sendto(b'x',('10.9.0.1',5000));print(a.recvfrom(9)[1][0])
+m=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);m.bind(('',5001));m.setsockopt(socket.IPPROTO_IP,socket.IP_ADD_MEMBERSHIP,socket.inet_aton('224.1.1.1')+socket.inet_aton('10.9.0.1'));b.setsockopt(socket.IPPROTO_IP,socket.IP_MULTICAST_IF,socket.inet_aton('10.9.0.2'));b.sendto(b'm',('224.1.1.1',5001));m.settimeout(3);print(m.recvfrom(9)[0])
+s=socket.socket(socket.AF_INET6);s.bind(('fd00::2',0));print('six')`;
+    const r = (await call('native_script', { script: 'python3 a.py; grep CapEff /proc/self/status; ip link add x type dummy 2>/dev/null || echo fixed; curl -m 3 -s http://1.1.1.1 || echo offline', files: [{ name: 'a.py', base64: Buffer.from(py).toString('base64') }] })).result;
+    expect(r.output).toMatch(/^10\.9\.0\.2\nb'm'\nsix\nCapEff:\s+0+\nfixed\noffline/);
+  }, 1_200_000);
+  it('hands over what a run found when it is stopped early', { timeout: 300_000 }, async () => {
+    await build();
+    const id = (await call('native_fuzz', { program: 'parse', minutes: 10, seeds: ['examples/good.bin'] })).result.fuzzId;
+    for (let i = 0; i < 100 && !e.store.getFuzz(id)!.stats?.crashes; i++) await new Promise((r) => setTimeout(r, 300));
+    await call('native_stop', { fuzzId: id });
+    const f = (await call('native_fuzzing', { id, waitSeconds: 110 })).result;
+    expect(f).toMatchObject({ status: 'done', why: expect.stringMatching(/stopped early.*1 different crash reproduced/) });
+    expect(e.store.reachedBy('practice-lib', id)[0].length).toBeGreaterThan(1);
   });
   it('knows the copy it fixed, runs both at once, and checks that the fix stops the crash', { timeout: 900_000 }, async () => {
     const b = await build({

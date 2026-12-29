@@ -320,7 +320,9 @@ export class Store {
   /** Points a finding at a better crash of the same problem, before anybody reviewed it. */
   setCrashProof(findingId: number, title: string, proof: string, evidence: unknown) { this.db.prepare("UPDATE findings SET title = ?, proof = ?, evidence = ? WHERE id = ? AND kind = 'crash' AND status = 'needs_review'").run(title, proof, JSON.stringify(evidence), findingId); }
   /** Only the tester's review gets here. */
-  confirmCrash(findingId: number, proof: string, evidence: unknown) { this.db.prepare("UPDATE findings SET status = 'confirmed', proof = ?, evidence = ? WHERE id = ? AND kind = 'crash'").run(proof, JSON.stringify(evidence), findingId); }
+  confirmCrash(findingId: number, proof: string, evidence: unknown) { this.db.prepare("UPDATE findings SET status = 'confirmed', proof = ?, evidence = ? WHERE id = ? AND kind IN ('crash', 'shown')").run(proof, JSON.stringify(evidence), findingId); }
+  /** Rejected by the tester. */
+  dropShown(findingId: number) { this.db.prepare("DELETE FROM findings WHERE id = ? AND kind = 'shown' AND status = 'needs_review'").run(findingId); }
   /** The finding goes and the crash stays, with the reason, so the same one is not raised again. */
   rejectCrash(findingId: number, why: string) {
     this.db.prepare('UPDATE native_crashes SET rejected = ?, finding_id = NULL WHERE finding_id = ?').run(why, findingId);

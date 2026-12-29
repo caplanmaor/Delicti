@@ -102,6 +102,7 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
       return { mime: r.mime, data: r.respBody.toString('base64') };
     },
     via: () => ({ url: door.url }),
+    jobs: () => engine.jobList,
     /** Looking less up needs nobody. Looking things up again is for a person. */
     async offline() { await tester('recon.setOnline', { on: false }); return info(); },
     async depth(p: { depth: string }) { await tester('task.setDepth', { depth: p.depth }); return info(); },

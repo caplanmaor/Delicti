@@ -3,6 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { Engine } from '../engine.js';
 import type { Note } from '../steer.js';
+import { ideasOf } from '../ideas.js';
 import { briefOf, gradeRun, PROGRAM_RULES, type Grade } from './workshop.js';
 import { maybeKnown, reconOf } from '../recon.js';
 import { codeFiles, inside, type SourceRoot } from '../source.js';
@@ -18,6 +19,7 @@ export const RESEARCH_GUIDE = `Researching C and C++ code is a loop: read, run, 
 2. First write down every suspicion you had while reading, ten to forty of them, with ideas_add, each with its cheapest test. Make one working build early, and try them many at a time with native_script: a script of your own, offline, next to the programs you built. Settle each with ideas_settle. This finds more than going deep on the first idea. Only then pick the areas that need more, and start a round with research_dig. A round is one question you can answer, such as "can the length byte at line 40 go past the buffer".
 3. Read the code for that question, and get the briefing with research_brief. Then write a test program that calls this area the way a real user of the library does, with the state it expects. Start from a real example of the input. Keep it narrow: one program for one area finds more than one for everything. Build with native_build, then run native_fuzz with the area as \`leadId\`. For one input you built by hand, use native_replay. Several runs can go on at once.
    Build inputs by hand first. When reading gave you an idea, a small file made for exactly that idea answers in seconds what fuzzing may never reach, above all in formats with a checksum, compression, XML or many parts that must agree. Write a short script that makes a valid example and changes one thing at a time. Fuzz to search where you have no idea yet, and stop when new paths have dried up.
+   When the code talks to another program, write a small fake peer with native_script instead, one wrong step at a time, with the server, the honest client and the attacker on addresses of their own (10.9.0.1 to 10.9.0.4). Compare before and after, and record what is no crash with \`shows\`.
    A memory error is only one way to go wrong. For each input also ask: does the caller get data that was never written (fill the output buffers with a pattern first and look for it afterwards)? Is a size or a count from the input used to reserve memory before it is checked? Does ten times the input take a hundred times as long? native_measure answers both: give it an ordinary input and the suspicious ones, and what uses up its time or memory is recorded. Does deep nesting use up a small stack? Does a failed open leave a file or a lock behind? Does an error come out as something the caller does not expect, such as a plain crash where an exception is promised? Is it still right when two threads use it, if the documentation allows that? With XML, try entities that refer to entities, a DTD, and very deep or very wide elements.
 4. Look at what was reached, not only at crashes. native_fuzzing says whether the test program was any good, what to mend, and which check in the code stopped the inputs. It also says how much of the area's function ran and which lines did not. If a check stops the input, such as a checksum, a magic number or a length, read it, then give better starting inputs or build past it in the test program and say so. "No crash" where the code was never reached says nothing.
 5. End the round with research_end: what you read, what you learned, and what was not tried. Be exact, because this is what the next person or agent starts from. "20 minutes, never got past the checksum" is useful. "No bugs" is not.
@@ -123,10 +125,14 @@ export function filesOf(e: Engine): { total: number; left: { source: string; fil
     let all: string[];
     // The folder may have been moved or deleted since it was added.
     try { all = codeFiles(s); } catch { continue; }
-    const code = all.filter((f) => !/\.(h|hh|hpp|hxx)$/i.test(f)), list = code.length ? code : all;
+    // Examples and tests are not what ships. A project that is nothing else is still looked at.
+    const ships = all.filter((f) => !/(^|\/)(examples?|samples?|tests?|benchmarks?|docs?|documentation)\//i.test(f)), own = ships.length ? ships : all;
+    const code = own.filter((f) => !/\.(h|hh|hpp|hxx)$/i.test(f)), list = code.length ? code : own;
     const mine = areas.filter((a) => a.source === s.name), ids = new Set(mine.map((a) => a.leadId));
     const seen = new Set([...mine.map((a) => a.file), ...rounds.filter((r) => ids.has(r.leadId)).flatMap((r) => r.read.map((x) => x.replace(/:[^/:]*$/, '')))]);
     const noted = looked.filter((l) => l.source === s.name).map((l) => l.path);
+    // Whoever wrote a suspicion about a file has read it.
+    for (const i of ideasOf(e)) seen.add(i.where.trim().replace(/\\/g, '/').replace(/:.*$/, ''));
     total += list.length;
     for (const file of list) if (!seen.has(file) && !noted.some((n) => n === '' || file === n || file.startsWith(`${n}/`))) left.push({ source: s.name, file });
   }

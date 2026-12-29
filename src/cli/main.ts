@@ -82,6 +82,7 @@ Wide first, deep later
   via                    a proxy address for your own scripts, so that they are recorded and limited like send
   script <file.sh|file.py>   run your own script in a clean copy of what you built    --file <input> (repeat)
                          --seconds 60  --out <folder for what it leaves in /tmp/out>
+      --shows "<words>" --title "<problem>" --why "<where, how>"   record a problem that is not a crash as a finding
 
 Before you read the code
   recon                  what is already known: past fixes, open reports, advisories, fixes in other branches
@@ -112,7 +113,7 @@ For a person, in a terminal of their own
   approve <address> [--days 1]      allow a target that is not on this computer
       --ci               print an approval for CI instead
   approve request <id>   let one waiting request through      approve requests <number>   raise the request limit
-  approve crash <finding id>        confirm a reproduced crash after checking it      --severity <level>  --reject <why>
+  approve crash <finding id>        confirm a crash, or what a script showed, after checking it      --severity <level>  --reject <why>
   approve split <crash id>          take a crash out of a finding it was grouped under
   approve lookups        look things up online again after recon --offline
   approve change-others  let agents change records they did not create
@@ -175,7 +176,7 @@ async function status() {
   if (!i?.active) { say('No test is open. Start one with: start http://localhost:3000'); return; }
   const [task, cov, found] = [need(await c.call('task_get')), need(await c.call('leads_coverage')), need<any[]>(await c.call('findings_list'))];
   say(`Testing ${i.scope.join(', ') || `the code of ${i.sources.join(', ')}`} (${i.depth}). Project: ${i.project.name}`);
-  say(`Requests: ${task.used.requests} of ${task.limits.maxRequests}. Checks made: ${cov.made} of ${cov.total}.`);
+  if (i.scope.length || task.used.requests) say(`Requests: ${task.used.requests} of ${task.limits.maxRequests}. Checks made: ${cov.made} of ${cov.total}.`);
   say(found.length ? `Findings:\n${found.map(findingLine).join('\n')}` : 'Findings: none yet.');
   const last = need<any>(await c.call('traffic_list', { limit: 3 }));
   const recent = (Array.isArray(last) ? last : last.requests ?? last.rows ?? []) as any[];
@@ -340,10 +341,11 @@ ${METHOD}
 With Delicti:
 1. recon shows past fixes, open reports and advisories, and where they point. Look, but do not stop there: most of what is left was never reported.
 2. Read every file that touches outside input, in one go, and write the suspicions down: suspect @ideas.txt   one a line: what may be wrong | src/file.c:120 | cheapest test
-3. Build once, early, while you read: build recipe.json. Run it in the background. One program that takes a file and does everything a real user of the library would do with it is enough to begin with. What goes in the recipe: tools native_build. "@file" takes a text from a file next to it. Add python packages, valgrind or gdb in its script if you want them.
+3. Build once, early, while you read: build recipe.json. Run it in the background. For code that reads files, one program that takes a file and does everything a real user of the library would do with it is enough to begin with. For code that talks to others, build an ordinary server and client on its public functions. What goes in the recipe: tools native_build. "@file" takes a text from a file next to it. Add python packages, valgrind or gdb in its script if you want them.
 4. Test the suspicions, many at once: script try.py --file sample.bin   runs your own script in a clean copy of the build, offline, for 60 seconds or up to --seconds 300. /src cannot be changed there, /tmp can. Make a valid input in it, change one thing at a time, run the program on each, print what happened. What it leaves in /tmp/out is saved with --out <folder>. It can compile more small programs too.
-5. An input that crashes: replay <program> <file> records it as a finding. One that uses up time or memory: measure <program> <ordinary> <bad>. Then settle the suspicion with settle 3 "what it showed" --shown, or --no.
-6. Fuzz in the background from the start, on real examples: fuzz <program> --minutes 10 --seeds examples. Do not wait for it. Look at it when it ends.
+   Code that talks to others (a protocol, a service, a daemon): most of its worst bugs are not crashes, and no fuzzer sees them. Write a small fake peer in Python that does one wrong thing, and look before and after: is the honest one still served, who got the data, what was accepted? There are hosts for it: 10.9.0.1 to 10.9.0.4 and fd00::1 to fd00::4, with multicast. Give the server, the honest client and the attacker one each. Play both sides: a bad client against the server, and a bad server against the client.
+5. An input that crashes: replay <program> <file> records it as a finding. One that uses up time or memory: measure <program> <ordinary> <bad>. Anything else, such as a skipped check, data for the wrong one or a service that stops answering: script poc.sh --shows "<words that come out only then>" --title "<the problem>" --why "<file:line, who can do it>". It has to leave out the attack when DELICTI_CONTROL=1 is set, and print what happened then too. Then settle the suspicion with settle 3 "what it showed" --shown, or --no.
+6. Fuzz in the background, on real examples: fuzz <program> --minutes 10 --seeds examples. It suits parsers. Do not wait for it, and do not start another when one stops finding new paths: your own questions find more.
 7. At the end, for each finding: opinion <finding> "<how outside input reaches it, and the fix>" --severity <level>, with --known <link> or --not-known "<where you looked>". One bug behind several crashes: same.
 
 A crash is only one way to go wrong. For every input also ask:
@@ -383,7 +385,7 @@ async function approve(args: string[]) {
     say(`Request ${n} is allowed once.`);
   } else if (what === 'crash') {
     const n = int(id, 'The finding number'), f = need<any>(await c.call('findings_get', { id: n }));
-    await confirm(v.reject !== undefined ? `Reject finding ${n}: ${f.title}\nBecause: ${v.reject}` : `Finding ${n}: ${f.title}\n${plain(f.evidence?.trace ?? '')}\n${f.agentOpinion ? `\n${plain(f.agentOpinion)}\n` : ''}${f.evidence?.changedCopy ? `\nThis was only seen in ${plain(f.evidence.changedCopy)}, which the build changed.\n` : ''}${(f.evidence?.sameCause ?? []).length ? `\nThis also covers these, which the agent says have the same cause:\n${f.evidence.sameCause.map((s: any) => `- crash ${s.crashId}, ${plain(s.title)}: ${plain(s.why)} ${plain(s.checked)}`).join('\n')}\n` : ''}Severity: ${v.severity ?? severityOf(f)}\n\nOnly confirm it if you checked both:\n- real outside input can reach this code\n- the test program uses the code the way it is meant to be used`, v.reject !== undefined ? 'reject' : 'confirmed');
+    await confirm(v.reject !== undefined ? `Reject finding ${n}: ${f.title}\nBecause: ${v.reject}` : `Finding ${n}: ${f.title}\n${f.kind === 'shown' ? `--- the script\n${plain(f.evidence.script)}\n${f.evidence.files.map((x: any) => `--- with ${plain(x.name)}\n${plain(Buffer.from(x.base64, 'base64').toString('utf8').slice(0, 6000))}\n`).join('')}--- what it printed\n` : ''}${plain(f.evidence?.trace ?? '')}\n${f.kind === 'shown' ? `--- what the control printed\n${plain(f.evidence.control)}\n` : ''}${f.agentOpinion ? `\n${plain(f.agentOpinion)}\n` : ''}${f.evidence?.changedCopy ? `\nThis was only seen in ${plain(f.evidence.changedCopy)}, which the build changed.\n` : ''}${(f.evidence?.sameCause ?? []).length ? `\nThis also covers these, which the agent says have the same cause:\n${f.evidence.sameCause.map((s: any) => `- crash ${s.crashId}, ${plain(s.title)}: ${plain(s.why)} ${plain(s.checked)}`).join('\n')}\n` : ''}Severity: ${v.severity ?? severityOf(f)}\n\nOnly confirm it if you checked both:\n- real outside input can reach this code\n- the test uses the code the way it is meant to be used`, v.reject !== undefined ? 'reject' : 'confirmed');
     await c.control('reviewCrash', { findingId: n, reject: v.reject, severity: v.severity });
     say(v.reject !== undefined ? `Finding ${n} is rejected.` : `Finding ${n} is confirmed.`);
   } else if (what === 'split') {
@@ -607,10 +609,10 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
   },
   async settle(args) {
     const { values: v, positionals: [ids, note] } = parse(args, { shown: { type: 'boolean' }, no: { type: 'boolean' }, untested: { type: 'boolean' }, requests: { type: 'string' }, reason: { type: 'string' } });
-    if (!ids || !note || [v.shown, v.no, v.untested].filter(Boolean).length !== 1) throw new UsageError('settle <ids, with commas> "<what the test showed>" --no, or --shown --requests <request ids>, or --untested when you never tried it');
+    if (!ids || !note || [v.shown, v.no, v.untested].filter(Boolean).length !== 1) throw new UsageError('settle <ids, with commas> "<what the test showed>" --no, or --shown (with --requests <request ids> for a web app), or --untested when you never tried it');
     const list = (t: string, what: string) => t.split(/[\s,]+/).filter(Boolean).map((x) => int(x, what));
     const r = need(await c.call('ideas_settle', { ids: list(ids, 'The number of a suspicion'), shown: !!v.shown, ...(v.untested ? { untested: true } : {}), note: await value(note), ...(v.requests ? { requestIds: list(v.requests, 'A request id') } : {}), reason: v.reason ?? note.slice(0, 200) }));
-    say(`${v.shown ? `Kept as shown${r.leadId ? `, on lead ${r.leadId} with its requests` : ''}. If a proof rule fits, use it now.` : v.untested ? 'Kept as not tested.' : 'Kept as not so.'} ${plural(r.open, 'suspicion')} to test.`);
+    say(`${v.shown ? `Kept as shown${r.leadId ? `, on lead ${r.leadId} with its requests` : ''}. ${r.leadId ? 'If a proof rule fits, use it now.' : 'Not a finding yet: replay, measure or script --shows makes it one.'}` : v.untested ? 'Kept as not tested.' : 'Kept as not so.'} ${plural(r.open, 'suspicion')} to test.`);
   },
   async via() {
     const { url } = await c.control('via', {}) as { url: string };
@@ -624,14 +626,15 @@ Headers you get back: X-Delicti-Request: <id>. X-Delicti: blocked, no-answer or 
 The address works until the test is stopped.`);
   },
   async script(args) {
-    const { values: v, positionals: [file] } = parse(args, { file: { type: 'string', multiple: true }, seconds: { type: 'string' }, out: { type: 'string' }, build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' } });
-    if (!file) throw new UsageError('script <file.sh or file.py> [--file <input>] [--seconds 60] [--out <folder>]');
+    const { values: v, positionals: [file] } = parse(args, { file: { type: 'string', multiple: true }, seconds: { type: 'string' }, out: { type: 'string' }, build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' }, shows: { type: 'string' }, title: { type: 'string' }, why: { type: 'string' } });
+    if (!file) throw new UsageError('script <file.sh or file.py> [--file <input, which lands next to the script>] [--seconds 60] [--out <folder>]');
+    if ([v.shows, v.title, v.why].some(Boolean) && !(v.shows && v.title && v.why)) throw new UsageError('To record what a script shows: script poc.sh --shows "<words it prints only when the problem is there>" --title "<the problem>" --why "<file:line, how outside input gets there>". It is also run with DELICTI_CONTROL=1, and has to leave out the attack then.');
     const read = (f: string) => { try { return fs.readFileSync(f); } catch { throw new UsageError(`${f} cannot be read.`); } };
     const files = ((v.file ?? []) as string[]).flatMap((f) => (fs.existsSync(f) && fs.statSync(f).isDirectory() ? fs.readdirSync(f, { withFileTypes: true }).filter((x) => x.isFile()).map((x) => path.join(f, x.name)) : [f])).map((f) => ({ name: path.basename(f), base64: read(f).toString('base64') }));
     const own = read(file), py = /\.py$/i.test(file);
     if (py) files.push({ name: 'script.py', base64: own.toString('base64') });
-    const r = need(await c.call('native_script', { script: py ? 'exec python3 -u script.py' : own.toString('utf8'), files, ...(v.seconds ? { seconds: int(v.seconds, '--seconds') } : {}), ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v), reason: v.reason ?? `Try ${path.basename(file)}` }));
-    say(`${r.output || '(it printed nothing)'}\n\n${r.timedOut ? 'Ended: its time was up.' : `Exit code ${r.exitCode}.`} ${r.seconds} s.`);
+    const r = need(await c.call('native_script', { script: py ? 'exec python3 -u script.py' : own.toString('utf8'), files, ...(v.seconds ? { seconds: int(v.seconds, '--seconds') } : {}), ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v), ...(v.shows ? { shows: { text: v.shows, title: v.title, why: await value(v.why!) } } : {}), reason: v.reason ?? `Try ${path.basename(file)}` }));
+    say(`${r.output || '(it printed nothing)'}\n\n${r.timedOut ? 'Ended: its time was up.' : `Exit code ${r.exitCode}.`} ${r.seconds} s.${r.recorded ? `\n${r.recorded}` : ''}`);
     if (r.files.length) {
       if (!v.out) say(`It left ${r.files.map((f: any) => f.name).join(', ')}. Use --out <folder> to keep them.`);
       else { fs.mkdirSync(v.out, { recursive: true }); for (const f of r.files) fs.writeFileSync(path.join(v.out, path.basename(f.name)), Buffer.from(f.base64, 'base64')); say(`Saved in ${v.out}: ${r.files.map((f: any) => f.name).join(', ')}`); }
@@ -688,6 +691,8 @@ The address works until the test is stopped.`);
     recipe = { ...recipe, script: load(recipe.script), ...(recipe.files && typeof recipe.files === 'object' ? { files: Object.fromEntries(Object.entries(recipe.files).map(([k, t]) => [k, load(t)])) } : {}) };
     const { buildId } = need(await c.call('native_build', { ...recipe, reason: v.reason ?? 'Build the source', ...forArea(v), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
     const l = need(await c.call('native_limits'));
+    const j = await c.control('jobs');
+    if (j.waiting.includes(`build ${buildId}`)) say(`Build ${buildId} waits for a free place. Running now: ${j.running.join(', ')}. To end a fuzzing run early and keep what it found: fuzz --stop <run>`);
     say(`Build ${buildId} started, with ${l.memoryMb} MB of memory, ${l.cpus} CPUs and ${l.buildMinutes} minutes at most. More compilers at once than memory allows end with "Killed".${buildId === 1 ? ' The first one also prepares the compilers, which takes a few minutes.' : ''}`);
     for (;;) {
       const b = need(await c.call('native_builds', { id: buildId, waitSeconds: 60, logLines: 60 }));
@@ -717,7 +722,7 @@ The address works until the test is stopped.`);
   },
   async fuzz(args) {
     const { values: v, positionals: [program] } = parse(args, { minutes: { type: 'string' }, seeds: { type: 'string', multiple: true }, build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' }, stop: { type: 'string' } });
-    if (v.stop !== undefined) { need(await c.call('native_stop', { fuzzId: int(v.stop, '--stop'), reason: v.reason ?? 'Stopped by hand' })); say(`Run ${v.stop} is stopped.`); return; }
+    if (v.stop !== undefined) { need(await c.call('native_stop', { fuzzId: int(v.stop, '--stop'), reason: v.reason ?? 'Stopped by hand' })); say(`Run ${v.stop} is ending. What it found is still looked at, which takes up to two minutes.`); return; }
     if (!program) throw new UsageError('fuzz <program> --minutes 5 --seeds tests/data');
     const minutes = v.minutes ? Number(v.minutes) : 5;
     if (!(minutes >= 0.1 && minutes <= 60)) throw new UsageError('--minutes has to be from 0.1 to 60.');
@@ -728,9 +733,9 @@ The address works until the test is stopped.`);
       const files = fs.statSync(s).isDirectory() ? fs.readdirSync(s, { withFileTypes: true }).filter((f) => f.isFile()).map((f) => path.join(s, f.name)) : [s];
       for (const f of files) if (own.length < 500 && fs.statSync(f).size <= 1_000_000) own.push(fs.readFileSync(f).toString('base64'));
     }
-    const { fuzzId, startingInputs } = need(await c.call('native_fuzz', { program, minutes, seeds: inSource, inputs: own, reason: v.reason ?? `Fuzz ${program}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v) }));
+    const { fuzzId, startingInputs, note } = need(await c.call('native_fuzz', { program, minutes, seeds: inSource, inputs: own, reason: v.reason ?? `Fuzz ${program}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v) }));
     const shown = new Set<string>();
-    say(`Fuzzing ${program} for ${minutes} minutes from ${plural(startingInputs, 'starting input')}. Run ${fuzzId}.`);
+    say(`Fuzzing ${program} for ${minutes} minutes from ${plural(startingInputs, 'starting input')}. Run ${fuzzId}.${note ? ` ${note}` : ''}`);
     for (;;) {
       const f = need(await c.call('native_fuzzing', { id: fuzzId, waitSeconds: 30 }));
       for (const s of c.said) if (!shown.has(s)) { shown.add(s); say(`\n${SAID}\n  ${plain(s)}\n`); }
@@ -828,7 +833,7 @@ The address works until the test is stopped.`);
   coverage: (args) => coverage(!!parse(args, { all: { type: 'boolean' } }).values.all),
   async findings(args) {
     const { positionals: [id] } = parse(args, {});
-    if (id) { const f = need(await c.call('findings_get', { id: int(id, 'The finding number') })); say(`Finding ${f.id}: ${f.title}\n${f.status}. ${f.proof}\n`); for (const r of f.requests) say(`--- request ${r.id}${r.identity ? `, ${r.identity}` : ''}\n${r.request.trim()}\n\n${r.response.slice(0, 3000)}\n`); return; }
+    if (id) { const f = need(await c.call('findings_get', { id: int(id, 'The finding number') })); say(`Finding ${f.id}: ${f.title}\n${f.status}. ${f.proof}\n${f.kind === 'crash' || f.kind === 'shown' ? `\n${f.evidence.trace}\n` : ''}`); for (const r of f.requests) say(`--- request ${r.id}${r.identity ? `, ${r.identity}` : ''}\n${r.request.trim()}\n\n${r.response.slice(0, 3000)}\n`); return; }
     const all = need<any[]>(await c.call('findings_list'));
     say(all.length ? all.map(findingLine).join('\n') : 'No findings yet.');
   },
@@ -865,9 +870,10 @@ The address works until the test is stopped.`);
   async __daemon() { await startDaemon(home(), () => process.exit(0)); return -1; },
 };
 
-async function main(): Promise<number> {
-  const [name, ...args] = process.argv.slice(2);
+async function main(argv = process.argv.slice(2)): Promise<number> {
+  const [name, ...args] = argv;
   if (['version', '--version', '-v'].includes(name)) { say(createRequire(import.meta.url)('../../package.json').version); return 0; }
+  if (name === 'help' && args[0] && Object.hasOwn(commands, args[0])) return main([args[0], '--help']);
   if (!name || ['help', '--help', '-h'].includes(name)) { say(HELP); return 0; }
   if (!Object.hasOwn(commands, name)) throw new UsageError(`There is no command "${name}". Run help for the list.`);
   if (name !== 'run' && args.includes('--help')) {

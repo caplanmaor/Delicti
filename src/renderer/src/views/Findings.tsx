@@ -83,7 +83,7 @@ function CrashReview({ id, back }: { id: number; back: () => void }) {
     <section className="fcard crash-review">
       <h3>Your review</h3>
       <label><input type="checkbox" checked={reaches} onChange={(e) => setReaches(e.target.checked)} />Real outside input can reach this code</label>
-      <label><input type="checkbox" checked={correct} onChange={(e) => setCorrect(e.target.checked)} />The test program uses the code the way it is meant to be used</label>
+      <label><input type="checkbox" checked={correct} onChange={(e) => setCorrect(e.target.checked)} />The test uses the code the way it is meant to be used</label>
       <textarea rows={2} aria-label="Note" value={note} maxLength={4000} onChange={(e) => setNote(e.target.value)} placeholder="How you know. Needed to reject it." />
       <div className="btns">
         <button className="btn primary" disabled={!reaches || !correct} onClick={() => decide({ decision: 'confirm', inputReachesIt: true, programIsCorrect: true, note })}>Confirm</button>
@@ -91,6 +91,12 @@ function CrashReview({ id, back }: { id: number; back: () => void }) {
       </div>
     </section>
   );
+}
+
+/** A file kept with a script, as text when it is one. */
+function fileText(base64: string): string {
+  const text = new TextDecoder().decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+  return /[\0\ufffd]/.test(text.slice(0, 4000)) ? `Not text, ${atob(base64).length.toLocaleString('en')} bytes` : plain(text);
 }
 
 /** What crashed it and in what, with a way to get the input out. */
@@ -132,7 +138,7 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
   const retest = () => { setBusy(true); act('findings.retest', { id }).then((r) => toast(`Retest: ${r.result}. ${r.why}`)).catch((e) => toast(String(e.message ?? e))).finally(() => setBusy(false)); };
   const copyCurl = (requestId: number) => act('findings.curl', { requestId }).then((r) => navigator.clipboard.writeText(r.curl)).then(() => toast('Copied as a curl command. It holds the real session, so mind where you paste it.')).catch(() => toast('Could not copy.'));
   const saveNotes = (text: string) => { if (text !== notes) act('findings.annotate', { id, notes: text }).catch(() => {}); };
-  const tabs: [Tab, string, number?][] = [['overview', 'Overview'], ['evidence', 'Evidence', requests.length], ...(f.kind === 'crash' ? [] : [['raw', 'Raw traffic'] as [Tab, string]]), ['notes', 'Notes', notes ? 1 : undefined]];
+  const tabs: [Tab, string, number?][] = [['overview', 'Overview'], ['evidence', 'Evidence', requests.length], ...(f.kind === 'crash' || f.kind === 'shown' ? [] : [['raw', 'Raw traffic'] as [Tab, string]]), ['notes', 'Notes', notes ? 1 : undefined]];
   const colHead = (r: any, i: number) => (
     <div className="ev-head">
       <span className="ev-who" title={labels[i]}>{labels[i] ?? `Request ${r.id}`}</span>
@@ -165,7 +171,7 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
             {first && <div className="fendpoint"><span className="method">{first.method}</span><code title={first.path}>{first.path}</code>{first.host && <span className="muted ellipsis" title={hostOf(first)}>{hostOf(first)}</span>}</div>}
           </div>
           <div className="fhead-actions">
-            {f.kind !== 'by-hand' && f.kind !== 'crash' && f.kind !== 'stopped' && <button className="btn" disabled={busy} onClick={retest} title="Send the same requests again and check whether the proof is still there, for example after a fix"><Icon name="retest" size={14} className={busy ? 'spin' : ''} />{busy ? 'Retesting' : 'Retest'}</button>}
+            {f.kind !== 'by-hand' && f.kind !== 'crash' && f.kind !== 'shown' && f.kind !== 'stopped' && <button className="btn" disabled={busy} onClick={retest} title="Send the same requests again and check whether the proof is still there, for example after a fix"><Icon name="retest" size={14} className={busy ? 'spin' : ''} />{busy ? 'Retesting' : 'Retest'}</button>}
             <button className="btn" onClick={() => exportReport([id], f.title)}><Icon name="export" size={14} />Export</button>
           </div>
         </div>
@@ -179,7 +185,7 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
           <section className="fcard">
             <h3>Proof</h3>
             <p className="proof-text">{f.proof}</p>
-            {f.status === 'needs_review' && f.kind !== 'crash' && <p className="callout"><Icon name="s-review" size={14} />Not confirmed: no fixed rule proved the data belongs to the owner. Check the responses yourself.</p>}
+            {f.status === 'needs_review' && f.kind !== 'crash' && f.kind !== 'shown' && <p className="callout"><Icon name="s-review" size={14} />Not confirmed: no fixed rule proved the data belongs to the owner. Check the responses yourself.</p>}
             {last && <p className={`callout ${last.result === 'fixed' ? 'good' : last.result === 'still there' ? 'bad' : ''}`}><Icon name="retest" size={14} /><span><b>Retested {time(last.ts)}: {last.result}.</b> {last.why}</span></p>}
           </section>
           {f.evidence.changedCopy && <p className="callout"><Icon name="s-review" size={14} />Only seen in {f.evidence.changedCopy}, which the build changed. The change could be the cause.</p>}
@@ -190,7 +196,8 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
             </section>
           )}
           {f.kind === 'crash' && f.evidence.crashId && <CrashFacts id={f.evidence.crashId} />}
-          {f.kind === 'crash' && f.status === 'needs_review' && <CrashReview id={id} back={back} />}
+          {f.kind === 'shown' && <section className="fcard"><h3>The script that shows it</h3><pre className="crash-trace">{plain(f.evidence.script)}</pre>{f.evidence.files?.map((x: any) => <details key={x.name}><summary>{x.name}</summary><pre className="crash-trace">{fileText(x.base64)}</pre></details>)}<p className="muted">Run on build {f.evidence.buildId}</p></section>}
+          {(f.kind === 'crash' || f.kind === 'shown') && f.status === 'needs_review' && <CrashReview id={id} back={back} />}
           {f.agentOpinion && (
             <section className="fcard opinion">
               <h3><Icon name="agent" size={13} />Agent opinion, not proof</h3>
@@ -236,6 +243,7 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
             ))}
           </div>
         ) : f.kind === 'crash' ? <div className="ev-scroll"><pre className="crash-trace">{plain(f.evidence.trace ?? '')}</pre></div>
+          : f.kind === 'shown' ? <div className="ev-scroll"><pre className="crash-trace">{`With the attack:\n${plain(f.evidence.trace)}\n\nWithout it:\n${plain(f.evidence.control)}`}</pre></div>
           : <div className="blank"><Icon name="s-confirmed" size={22} /><b>Checked by hand</b><span>You confirmed this yourself, so there is no recorded comparison. The requests are on the lead.</span></div>
       )}
 

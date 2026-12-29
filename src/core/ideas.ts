@@ -16,11 +16,15 @@ export const openIdeas = (e: Engine) => ideasOf(e).filter((i) => i.state === 'op
 export const METHOD = `How to work: wide first, deep later.
 1. READ, and write down every suspicion the moment you have it, with where it is and the cheapest test for it. Do not judge, look closer or test yet. Read everything an outsider or a user with few rights can reach, not only what past fixes point to. Ten to forty suspicions are normal, and what is not written down is lost.
 2. TEST each one with the cheapest thing that can show it, a minute or two each, many in one script. A real request to the running app beats a model of the code. Settle each at once: shown, or no and why.
-3. When the list is empty and time is left, read what you have not read, and write down more.
+3. After each hit, look for the same mistake everywhere else at once: it is the cheapest next find. When the list is empty and time is left, read what you have not read, and write down more. An empty list is not the end of the work.
 4. Only at the end go deep: smallest input, how bad it is, whether it is known, what fixes it. One proof is enough until then. Do not build fixed versions, do not wait for anything that can run in the background.
 Ask of every piece of code:
 - Who may call this, and is the same thing reachable another way (another command, a scene, a script, a file, a socket, an export) where the check is missing?
+- What does it believe about the sender? Take every kind of message or request in turn: is it checked that this one owns the thing, or was offered it, or may end it? Send it as a stranger, as another user, and with an id that has a special meaning, such as 0 or the server's own.
+- Put all handlers in one list, with the checks each one makes. Creating is often checked where ending, answering and announcing are not.
 - What does it trust that can change or be chosen: a position in a list, a name, a cached copy, a token made earlier, an id inside a body?
+- What if the other side answers early, late, twice, out of order, only half, or skips a step and acts as if it was done? What if this side cancels, closes or runs out of time meanwhile, and what is still held then?
+- Which errors end the whole program, or leave it running without doing its work? List what can throw or give up, and who can cause it.
 - What happens after somebody is deleted, renamed, loses rights, or a second step comes without the first?
 - Where does text from a user with few rights show up for one with more? Can the filter in between be passed with another spelling?
 - Sizes, counts, depth, patterns: what if it is huge, negative, nested ten thousand times, or almost matches a pattern? Does one user's input stall everybody? Does it still hurt after a restart, because it was stored?

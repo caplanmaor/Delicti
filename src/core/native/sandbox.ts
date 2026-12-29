@@ -22,9 +22,9 @@ export interface RunResult { exitCode: number | null; output: string; ms: number
 /** Where C and C++ projects get their packages. Everything else is refused while building, and nothing is reachable afterwards. */
 export const PACKAGE_HOSTS = ['archive.ubuntu.com', 'security.ubuntu.com', 'ports.ubuntu.com', 'github.com', 'codeload.github.com', 'githubusercontent.com', 'pypi.org', 'files.pythonhosted.org', 'center2.conan.io'];
 
-const TOOLS_IMAGE = 'delicti-native:1';
+const TOOLS_IMAGE = 'delicti-native:2';
 const TOOLS = `FROM ubuntu:24.04
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang llvm lld libclang-rt-18-dev make cmake ninja-build autoconf automake libtool pkg-config bison flex git python3 ca-certificates curl patch xz-utils && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang llvm lld libclang-rt-18-dev make cmake ninja-build autoconf automake libtool pkg-config bison flex git python3 ca-certificates curl patch xz-utils iproute2 && rm -rf /var/lib/apt/lists/*
 `;
 const LABEL = ['--label', 'dev.delicti=1'];
 /** The last one lets the fuzzer see which code an input reaches, and does nothing in other programs. Without -fno-inline, small functions vanish into their callers and nobody can see whether they ran. */
@@ -142,9 +142,17 @@ const MAX_BACK = 20;
 const SCRIPT = `mark=$1; mkdir /tmp/work /tmp/out; while read -r n d && [ -n "$n" ]; do printf %s "$d" | base64 -d > "/tmp/work/$n"; done
 cd /tmp/work; timeout -k 2 "$2" bash ./.script < /dev/null; code=$?
 find /tmp/out -maxdepth 1 -type f -size -1000k | sort | head -${MAX_BACK} | while read -r f; do printf '\\n%s %s ' "$mark" "$(basename "$f" | tr -c 'A-Za-z0-9._\\n-' _)"; base64 -w0 "$f"; done; echo; exit $code`;
+/** Four hosts to play with, on a card that leads nowhere: an attacker and a server need addresses of their own to show who is trusted. */
+const NET = `ip link add v0 type dummy && ip link set v0 up multicast on || exit 1
+for i in 1 2 3 4; do ip addr add 10.9.0.$i/24 dev v0; ip addr add fd00::$i/64 dev v0 nodad; done; ip route add 224.0.0.0/4 dev v0; ip -6 route add ff00::/8 dev v0 table local; echo ready; exec sleep "$1"`;
+/** Sets that up. Only Delicti's own image and text run here, since it may change the network. The script then joins it without that right. */
+export function netArgs(name: string, seconds: number): string[] {
+  return ['run', '-d', '--rm', '--pull', 'never', '--name', name, '--network', 'none', '--cap-drop', 'ALL', '--cap-add', 'NET_ADMIN', '--security-opt', 'no-new-privileges', '--read-only', '--memory', '64m', '--pids-limit', '32',
+    '--sysctl', 'net.ipv6.conf.all.disable_ipv6=0', '--sysctl', 'net.ipv6.conf.default.disable_ipv6=0', ...LABEL, TOOLS_IMAGE, 'bash', '-c', NET, 'net', String(seconds)];
+}
 /** A script of the agent's own in a copy of what was built: as locked down as a replay, with a little more room. */
-export function scriptArgs(image: string, name: string, mark: string, seconds: number, l: NativeLimits): string[] {
-  return ['run', '--rm', '-i', '--init', '--name', name, '--network', 'none', '--read-only', '--tmpfs', '/tmp:rw,exec,size=512m', '--user', '65534:65534', '--workdir', '/tmp', '--log-driver', 'none',
+export function scriptArgs(image: string, name: string, mark: string, seconds: number, l: NativeLimits, /** The container whose closed network it joins. */ net?: string): string[] {
+  return ['run', '--rm', '-i', '--init', '--name', name, '--network', net ? `container:${net}` : 'none', '--read-only', '--tmpfs', '/tmp:rw,exec,size=512m', '--user', '65534:65534', '--workdir', '/tmp', '--log-driver', 'none',
     '-e', `ASAN_OPTIONS=${ASAN}`, '-e', 'HOME=/tmp', ...lockedDown(l, 256), image, 'bash', '-c', SCRIPT, 'script', mark, String(seconds)];
 }
 
@@ -246,7 +254,7 @@ export interface Sandbox {
   /** The same, with the time and the memory it took. */
   measure(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<Measured>;
   /** Looks for inputs that crash a program, for this many seconds. */
-  fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void, /** Words of the format, as libFuzzer reads them. */ words?: string): Promise<FuzzResult>;
+  fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void, /** Words of the format, as libFuzzer reads them. */ words?: string, /** Ends the search early. What it found so far is still handed over. */ end?: AbortSignal): Promise<FuzzResult>;
   /** Which functions of the project one input reaches. Null when it cannot be measured. */
   reach(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<Reached[] | null>;
   hasImage(image: string): Promise<boolean>;
@@ -341,9 +349,12 @@ export class DockerSandbox implements Sandbox {
     return r?.code === 0 ? [...new Set([...r.output.matchAll(/^REFUSED ([\w.-]+)/gm)].map((m) => m[1]))].slice(0, 20) : [];
   }
 
-  async fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void, words = ''): Promise<FuzzResult> {
+  async fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void, words = '', end?: AbortSignal): Promise<FuzzResult> {
     const id = randomBytes(5).toString('hex'), name = `delicti-fuzz-${id}`, mark = randomBytes(16).toString('hex');
     const kill = () => { void docker(['kill', name], { timeoutMs: 20_000 }).catch(() => {}); };
+    // As Ctrl-C would: the fuzzer ends, and the rest of the script still collects what it found.
+    const finish = () => { void docker(['exec', name, 'bash', '-c', 'for p in /proc/[0-9]*; do if [ "$(cat "$p/comm" 2>/dev/null)" = timeout ]; then kill -INT "${p#/proc/}"; fi; done'], { timeoutMs: 20_000 }).catch(() => {}); };
+    end?.addEventListener('abort', finish, { once: true });
     const out: Buffer[] = [];
     let size = 0, recent = '', stats: FuzzStats = { runs: 0, perSecond: 0, reached: 0, inputs: 0, crashes: 0, seconds: 0 }, started = false, told = 0;
     const r = await docker(fuzzArgs(image, name, mark, p.path, seconds, l), {
@@ -380,14 +391,18 @@ export class DockerSandbox implements Sandbox {
   }
 
   async script(image: string, script: string, files: { name: string; data: Buffer }[], seconds: number, l: NativeLimits, signal: AbortSignal): Promise<ScriptResult> {
-    const id = randomBytes(5).toString('hex'), name = `delicti-script-${id}`, mark = randomBytes(16).toString('hex'), out: Buffer[] = [];
+    const id = randomBytes(5).toString('hex'), name = `delicti-script-${id}`, mark = randomBytes(16).toString('hex'), out: Buffer[] = [], text: string[] = [];
     const kill = () => { void docker(['kill', name], { timeoutMs: 20_000 }).catch(() => {}); };
     let size = 0;
     const take = (d: Buffer) => { if ((size += d.length) < 40_000_000) out.push(d); };
     const input = [{ name: '.script', data: Buffer.from(script.replace(/\r\n/g, '\n')) }, ...files].map((f) => `${f.name} ${f.data.toString('base64')}`).join('\n');
-    const r = await docker(scriptArgs(image, name, mark, seconds, l), { input: `${input}\n\n`, timeoutMs: (seconds + 15) * 1000, signal, onTimeout: kill, onOut: take });
+    const net = `delicti-net-${id}`, up = await docker(netArgs(net, seconds + 60), { timeoutMs: 20_000, signal });
+    let ready = up.code === 0;
+    for (let i = 0; ready && !(await docker(['logs', net], { timeoutMs: 10_000 })).output.includes('ready'); i++) { if (i > 20) ready = false; else await new Promise((d) => setTimeout(d, 100)); }
+    const r = await docker(scriptArgs(image, name, mark, seconds, l, ready ? net : undefined), { input: `${input}\n\n`, timeoutMs: (seconds + 15) * 1000, signal, onTimeout: kill, onOut: take }).finally(() => { void docker(['rm', '-f', net], { timeoutMs: 20_000 }).catch(() => {}); });
+    if (!ready) text.push('(The addresses 10.9.0.1 to 4 could not be set up, only localhost works.)');
     if (r.code === 125) throw new Error(`Docker could not start the script: ${r.output.trim().slice(-400)}`);
-    const back: ScriptResult['files'] = [], text: string[] = [];
+    const back: ScriptResult['files'] = [];
     for (const line of Buffer.concat(out).toString('utf8').split('\n')) { const m = new RegExp(`^${mark} (\\S+) ([\\w+/=]*)$`).exec(line); if (m) back.push({ name: m[1], data: Buffer.from(m[2], 'base64') }); else text.push(line); }
     const timedOut = r.timedOut || r.code === 124;
     return { exitCode: timedOut ? null : r.code, output: `${text.join('\n').trim()}${r.output.trim() ? `\n--- error output ---\n${r.output.trim()}` : ''}`, ms: r.ms, timedOut, files: back };

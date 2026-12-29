@@ -95,7 +95,7 @@ export class Engine extends EventEmitter {
   /** Bulk attacks in flight, so they can be stopped. */
   readonly running = new Map<number, { cancelled: boolean }>();
   /** The container work in flight. One at a time: each may use all the memory and processors it is allowed. */
-  private jobs = new Set<{ what: string; stop: AbortController; atMost: number; go: (() => void) | null }>();
+  private jobs = new Set<{ what: string; stop: AbortController; /** Asks work that can to finish early and hand over what it has. */ end: AbortController; canEnd: boolean; atMost: number; go: (() => void) | null }>();
 
   constructor(dbPath: string) {
     super();
@@ -133,7 +133,7 @@ export class Engine extends EventEmitter {
   set task(t: TaskState) { if (t.takenOver) this.stopJobs(); this.store.kvSet('task', t); this.changed('task'); }
   private stopJobs() { for (const j of this.jobs) { j.stop.abort(); j.go?.(); } }
   /** Ends one job by its name. False when there is none by that name. */
-  stopJob(what: string): boolean { const j = [...this.jobs].find((x) => x.what === what); j?.stop.abort(); j?.go?.(); return !!j; }
+  stopJob(what: string): boolean { const j = [...this.jobs].find((x) => x.what === what); if (j?.canEnd && !j.go) j.end.abort(); else j?.stop.abort(); j?.go?.(); return !!j; }
   /** Ends all container work and waits until the containers are gone. Without the wait, they go on running after Delicti has closed. */
   async endJobs(atMostMs = 20_000): Promise<void> {
     this.stopJobs();
@@ -141,32 +141,38 @@ export class Engine extends EventEmitter {
   }
   /** Jobs that wait for a free place. */
   get queued(): number { return [...this.jobs].filter((j) => j.go).length; }
+  /** What runs in containers now, and what waits for a place. */
+  get jobList(): { running: string[]; waiting: string[] } { const all = [...this.jobs]; return { running: all.filter((j) => !j.go).map((j) => j.what), waiting: all.filter((j) => j.go).map((j) => j.what) }; }
+  /** Fuzzing goes on for long, so it leaves one place free. Else a build or a test of a minute waits behind it. */
+  private hasPlace(job: { what: string }): boolean {
+    const most = this.nativeLimitsNow(), now = [...this.jobs].filter((j) => !j.go && j !== job), long = (w: string) => w.startsWith('fuzzing ');
+    return now.length < most && (!long(job.what) || most === 1 || now.filter((j) => long(j.what)).length < most - 1);
+  }
   get nativeLimits(): NativeLimits { return nativeLimitsOf(this.store.kvGet<Partial<NativeLimits>>('native.limits', {})); }
   /**
    * The only path from an action to a container. Enforces how many run at once, in order of arrival, and the total time for this project, counts what was used,
    * and hands over the limits each container gets. The work returns a function that writes its result, which is called only
    * if the same project is still open.
    */
-  async compute<T>(what: string, atMostMinutes: number, work: (signal: AbortSignal, limits: NativeLimits) => Promise<() => T>): Promise<() => T> {
+  async compute<T>(what: string, atMostMinutes: number, work: (signal: AbortSignal, limits: NativeLimits, end: AbortSignal) => Promise<() => T>, canEnd = false): Promise<() => T> {
     const limits = this.nativeLimits, store = this.store, used = store.kvGet('native.usedMinutes', 0) + [...this.jobs].reduce((s, j) => s + j.atMost, 0);
     if (used + atMostMinutes > limits.totalMinutes) throw new BlockedError(`This could take ${Math.ceil(atMostMinutes)} minutes, and ${Math.max(0, Math.floor(limits.totalMinutes - used))} of the ${limits.totalMinutes} allowed for this project are left. Only the tester can raise that.`);
     if (this.queued >= 20) throw new BlockedError('20 builds and runs are waiting already. Wait for some to end.');
-    const job = { what, stop: new AbortController(), atMost: atMostMinutes, go: null as (() => void) | null };
+    const job = { what, stop: new AbortController(), end: new AbortController(), canEnd, atMost: atMostMinutes, go: null as (() => void) | null };
     let t0 = Date.now();
-    const wait = [...this.jobs].filter((j) => !j.go).length >= limits.parallel;
+    const wait = !this.hasPlace(job);
     this.jobs.add(job);
     try {
       if (wait) await new Promise<void>((r) => { job.go = r; });
       job.go = null; t0 = Date.now();
       if (job.stop.signal.aborted) throw new BlockedError('It was stopped.');
-      const done = await work(job.stop.signal, limits);
+      const done = await work(job.stop.signal, limits, job.end.signal);
       if (store !== this.store) throw new BlockedError('Another project was opened, so the result was dropped.');
       return done;
     } finally {
       this.jobs.delete(job);
       if (store === this.store) try { store.kvSet('native.usedMinutes', store.kvGet('native.usedMinutes', 0) + (Date.now() - t0) / 60_000); } catch { /* closed */ }
-      const next = [...this.jobs].find((j) => j.go);
-      if (next && [...this.jobs].filter((j) => !j.go).length < this.nativeLimitsNow()) { const go = next.go!; next.go = null; go(); }
+      for (const next of [...this.jobs]) if (next.go && this.hasPlace(next)) { const go = next.go; next.go = null; go(); }
     }
   }
   /** How many may run at once, also while the project is being closed. */

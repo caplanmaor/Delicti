@@ -98,6 +98,18 @@ delicti opinion 1 "Reached by any client. Compare len with the buffer size first
 - `same` puts crashes with one cause under one finding. With `--fixed`, Delicti runs their inputs on the program that holds the fix, and none may crash. `delicti approve split <crash id>` takes one out again.
 - `opinion` says how the crash is reached, how serious it is and whether it is already public (`--known <link>`). It goes in the report as the agent's words. It never confirms anything.
 
+### Problems that are not crashes
+
+A check that is skipped, or data that goes to the wrong one, crashes nothing. A script can show it:
+
+```sh
+delicti script poc.sh --file peer.py --shows "guest read the diary" --title "A guest reads the owner's diary" --why "src/diary.c:12 does not ask who is reading"
+```
+
+Delicti runs the script three more times, and the words have to come out each time. Then it runs it once with `DELICTI_CONTROL=1` set. The script has to leave out the attack then, and the words must not come out. That makes it a finding that needs review. Read the script before you confirm it with `delicti approve crash <finding id>`.
+
+Scripts have no way out, but they have hosts to play with: 10.9.0.1 to 10.9.0.4 and fd00::1 to fd00::4, with multicast. A server, a client and an attacker can each have an address.
+
 ### Inputs that cost too much
 
 A small file that uses up the memory or the time of a service is a problem too, although nothing crashes.
