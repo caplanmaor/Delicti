@@ -1,5 +1,6 @@
 import type { Recipe } from './native/recipe.js';
 import type { Crash, Frame } from './native/crash.js';
+import type { FuzzStats } from './native/sandbox.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import type {
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS secrets (placeholder TEXT PRIMARY KEY, value TEXT NOT
 `;
 
 export interface NativeBuild { id: number; ts: number; author: string; source: string; recipe: Recipe; status: 'running' | 'ok' | 'failed'; why: string; log: string; image: string | null; ended: number | null; leadId: number | null }
+export interface NativeFuzz { id: number; ts: number; author: string; source: string; buildId: number; program: string; minutes: number; status: 'running' | 'done' | 'failed'; why: string; stats: FuzzStats | null; log: string; crashIds: number[]; ended: number | null; leadId: number | null }
 export interface NativeCrash { id: number; ts: number; author: string; source: string; buildId: number; program: string; inputHash: string | null; inputLength: number; key: string; type: string; access: string | null; at: Frame | null; trace: string; verdict: string; why: string; runs: number; findingId: number | null; leadId: number | null; rejected: string | null }
 
 const FTS_BODY_LIMIT = 64 * 1024;
@@ -88,6 +90,8 @@ export class Store {
     this.db.exec('CREATE INDEX IF NOT EXISTS requests_lead ON requests(lead_id)');
     this.db.exec(`CREATE TABLE IF NOT EXISTS native_builds (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, author TEXT NOT NULL, source TEXT NOT NULL, recipe TEXT NOT NULL, status TEXT NOT NULL, why TEXT NOT NULL DEFAULT '', log TEXT NOT NULL DEFAULT '', image TEXT, ended INTEGER, lead_id INTEGER);
       CREATE TABLE IF NOT EXISTS native_crashes (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, author TEXT NOT NULL, source TEXT NOT NULL, build_id INTEGER NOT NULL, program TEXT NOT NULL, input TEXT, input_length INTEGER NOT NULL, key TEXT NOT NULL, type TEXT NOT NULL, access TEXT, at TEXT, trace TEXT NOT NULL, verdict TEXT NOT NULL, why TEXT NOT NULL, runs INTEGER NOT NULL, finding_id INTEGER, lead_id INTEGER, rejected TEXT);
+      CREATE TABLE IF NOT EXISTS native_fuzz (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, author TEXT NOT NULL, source TEXT NOT NULL, build_id INTEGER NOT NULL, program TEXT NOT NULL, minutes REAL NOT NULL, status TEXT NOT NULL, why TEXT NOT NULL DEFAULT '', stats TEXT, log TEXT NOT NULL DEFAULT '', crashes TEXT NOT NULL DEFAULT '[]', corpus TEXT, ended INTEGER, lead_id INTEGER);
+      UPDATE native_fuzz SET status = 'failed', why = 'Delicti was closed while this was running.' WHERE status = 'running';
       UPDATE native_builds SET status = 'failed', why = 'Delicti was closed while this was running.' WHERE status = 'running';`);
     // Nothing runs across a restart: a Bulk Sender run the app was closed on is stopped, not running.
     this.db.exec("UPDATE bulk_attacks SET status = 'stopped' WHERE status = 'running'");
@@ -262,6 +266,22 @@ export class Store {
   dropImage(id: number) { this.db.prepare('UPDATE native_builds SET image = NULL WHERE id = ?').run(id); }
   listBuilds(): NativeBuild[] { return (this.db.prepare('SELECT * FROM native_builds ORDER BY id DESC LIMIT 200').all() as any[]).map(this.buildRow); }
   getBuild(id: number): NativeBuild | null { const r = this.db.prepare('SELECT * FROM native_builds WHERE id = ?').get(id); return r ? this.buildRow(r) : null; }
+  private fuzzRow = (r: any): NativeFuzz => ({ id: r.id, ts: r.ts, author: r.author, source: r.source, buildId: r.build_id, program: r.program, minutes: r.minutes, status: r.status, why: r.why, stats: r.stats ? JSON.parse(r.stats) : null, log: r.log, crashIds: JSON.parse(r.crashes), ended: r.ended, leadId: r.lead_id });
+  addFuzz(f: { author: string; source: string; buildId: number; program: string; minutes: number; leadId: number | null }): number {
+    return Number(this.db.prepare("INSERT INTO native_fuzz(ts, author, source, build_id, program, minutes, status, lead_id) VALUES(?, ?, ?, ?, ?, ?, 'running', ?)").run(Date.now(), f.author, f.source, f.buildId, f.program, f.minutes, f.leadId).lastInsertRowid);
+  }
+  fuzzStats(id: number, stats: FuzzStats) { this.db.prepare('UPDATE native_fuzz SET stats = ? WHERE id = ?').run(JSON.stringify(stats), id); }
+  endFuzz(id: number, f: { status: 'done' | 'failed'; why: string; stats: FuzzStats | null; log: string; crashIds: number[]; corpus: Buffer[] }) {
+    const corpus = f.corpus.length ? this.putBody(Buffer.from(JSON.stringify(f.corpus.map((b) => b.toString('base64'))))) : null;
+    this.db.prepare('UPDATE native_fuzz SET status = ?, why = ?, stats = COALESCE(?, stats), log = ?, crashes = ?, corpus = ?, ended = ? WHERE id = ?').run(f.status, f.why, f.stats ? JSON.stringify(f.stats) : null, f.log, JSON.stringify(f.crashIds), corpus, Date.now(), id);
+  }
+  listFuzz(): NativeFuzz[] { return (this.db.prepare('SELECT * FROM native_fuzz ORDER BY id DESC LIMIT 200').all() as any[]).map(this.fuzzRow); }
+  getFuzz(id: number): NativeFuzz | null { const r = this.db.prepare('SELECT * FROM native_fuzz WHERE id = ?').get(id); return r ? this.fuzzRow(r) : null; }
+  /** The inputs the last run on this program ended with, so that the next one goes on from there. */
+  lastCorpus(source: string, program: string): Buffer[] {
+    const r = this.db.prepare('SELECT corpus FROM native_fuzz WHERE source = ? AND program = ? AND corpus IS NOT NULL ORDER BY id DESC LIMIT 1').get(source, program) as { corpus: string } | undefined;
+    return r ? (JSON.parse(this.getBody(r.corpus).toString('utf8')) as string[]).map((x) => Buffer.from(x, 'base64')) : [];
+  }
   private crashRow = (r: any): NativeCrash => ({ id: r.id, ts: r.ts, author: r.author, source: r.source, buildId: r.build_id, program: r.program, inputHash: r.input, inputLength: r.input_length, key: r.key, type: r.type, access: r.access, at: r.at ? JSON.parse(r.at) : null, trace: r.trace, verdict: r.verdict, why: r.why, runs: r.runs, findingId: r.finding_id, leadId: r.lead_id, rejected: r.rejected });
   addCrash(c: { author: string; source: string; buildId: number; program: string; input: Buffer; crash: Crash; verdict: string; why: string; runs: number; leadId: number | null }): number {
     return Number(this.db.prepare('INSERT INTO native_crashes(ts, author, source, build_id, program, input, input_length, key, type, access, at, trace, verdict, why, runs, lead_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')

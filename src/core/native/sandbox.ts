@@ -12,6 +12,8 @@ export const DEFAULT_NATIVE_LIMITS: NativeLimits = { memoryMb: 2048, cpus: 2, di
 
 export interface BuildJob { source: SourceRoot; script: string; files: Record<string, string>; programs: Program[]; hosts: string[]; limits: NativeLimits; signal: AbortSignal }
 export interface BuildResult { ok: boolean; why: string; log: string; image: string | null; skipped: string[]; refused: string[] }
+export interface FuzzStats { runs: number; perSecond: number; reached: number; inputs: number; crashes: number; seconds: number }
+export interface FuzzResult { started: boolean; stats: FuzzStats; log: string; /** Smallest first, with what the program printed for each, or null if there was no time to see. */ crashes: { input: Buffer; output: string | null }[]; corpus: Buffer[] }
 export interface RunResult { exitCode: number | null; output: string; ms: number; timedOut: boolean }
 
 /** Where C and C++ projects get their packages. Everything else is refused while building, and nothing is reachable afterwards. */
@@ -22,7 +24,8 @@ const TOOLS = `FROM ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang llvm lld libclang-rt-18-dev make cmake ninja-build autoconf automake libtool pkg-config bison flex git python3 ca-certificates curl patch xz-utils && rm -rf /var/lib/apt/lists/*
 `;
 const LABEL = ['--label', 'dev.delicti=1'];
-export const CFLAGS = '-g -O1 -fno-omit-frame-pointer -fsanitize=address';
+/** The last one lets the fuzzer see which code an input reaches, and does nothing in other programs. */
+export const CFLAGS = '-g -O1 -fno-omit-frame-pointer -fsanitize=address,fuzzer-no-link';
 const ASAN = 'abort_on_error=0:exitcode=77:detect_leaks=0:symbolize=1:allocator_may_return_null=1:handle_abort=1';
 
 /** The only way out of a build container. It passes on requests to the listed hosts, and never to a private address. */
@@ -78,14 +81,14 @@ const MAX_LOG = 256 * 1024;
 interface Out { code: number | null; output: string; timedOut: boolean; ms: number }
 
 /** Runs docker itself. Arguments go as a list, never through a shell. */
-function docker(args: string[], o: { input?: Buffer | string; timeoutMs?: number; signal?: AbortSignal; onTimeout?: () => void } = {}): Promise<Out> {
+function docker(args: string[], o: { input?: Buffer | string; onOut?: (d: Buffer) => void; onErr?: (d: Buffer) => void; timeoutMs?: number; signal?: AbortSignal; onTimeout?: () => void } = {}): Promise<Out> {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
     const child = spawn('docker', args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     // The start says what was run and the end says what went wrong, so both are kept.
     let head = '', tail = '', timedOut = false;
     const take = (d: Buffer) => { const s = d.toString('utf8'); if (head.length < MAX_LOG / 4) head += s; else { tail += s; if (tail.length > MAX_LOG) tail = tail.slice(-MAX_LOG * 0.75); } };
-    child.stdout.on('data', take); child.stderr.on('data', take);
+    child.stdout.on('data', o.onOut ?? take); child.stderr.on('data', (d: Buffer) => { take(d); o.onErr?.(d); });
     const end = () => { o.onTimeout?.(); child.kill(); };
     const timer = o.timeoutMs ? setTimeout(() => { timedOut = true; end(); }, o.timeoutMs) : null;
     o.signal?.addEventListener('abort', end, { once: true });
@@ -110,6 +113,35 @@ export function lockedDown(l: NativeLimits, pids: number): string[] {
 export function replayArgs(image: string, name: string, p: Program, l: NativeLimits): string[] {
   return ['run', '--rm', '-i', '--init', '--name', name, '--network', 'none', '--read-only', '--tmpfs', '/tmp:rw,size=256m', '--user', '65534:65534', '--workdir', '/tmp', '--log-driver', 'none',
     '-e', `ASAN_OPTIONS=${ASAN}`, '-e', 'HOME=/tmp', ...lockedDown(l, 64), image, 'bash', '-c', 'cat > /tmp/input && exec "$@"', 'replay', p.path, ...p.args.map((a) => a.replaceAll('{input}', '/tmp/input'))];
+}
+
+/** What libFuzzer prints while it runs, such as "#765646: cov: 4 ft: 4 corp: 3 exec/s: 0 oom/timeout/crash: 0/0/37 time: 8s job: 38". */
+export function parseStats(text: string): FuzzStats | null {
+  const m = [...text.matchAll(/^#(\d+): cov: (\d+) ft: \d+ corp: (\d+) .*?oom\/timeout\/crash: \d+\/\d+\/(\d+) time: (\d+)s/gm)].pop();
+  if (!m) return null;
+  const [runs, reached, inputs, crashes, seconds] = m.slice(1).map(Number);
+  return { runs, reached, inputs, crashes, seconds, perSecond: Math.round(runs / Math.max(1, seconds)) };
+}
+
+const MAX_SEEDS = 2000, MAX_CRASHES = 200, MAX_CORPUS_BYTES = 8_000_000;
+/**
+ * Runs inside the container. Starting inputs come in as one base64 line each, up to an empty line. What was found goes out the same way,
+ * marked with a word the program under test is never told. Without a starting input libFuzzer learns nothing when it works in separate processes.
+ */
+const FUZZ = `set -u; mark=$1; prog=$2; jobs=$3; secs=$4; rss=$5
+mkdir /tmp/c /tmp/a; printf '\\n' > /tmp/c/first; i=0
+while read -r l && [ -n "$l" ]; do i=$((i+1)); printf %s "$l" | base64 -d > /tmp/c/s$i; done
+TMPDIR=/tmp timeout -k 10 -s INT $((secs+60)) "$prog" -fork="$jobs" -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 -max_total_time="$secs" -timeout=10 -rss_limit_mb="$rss" -artifact_prefix=/tmp/a/ /tmp/c < /dev/null 1>&2
+until=$(($(date +%s)+60))
+said() { if [ "$1" = crash ] && [ "$(date +%s)" -lt $until ]; then printf ' '; timeout -k 1 10 "$prog" "$2" 2>&1 < /dev/null | head -c 20000 | base64 -w0; fi; }
+out() { while read -r f; do printf '%s %s ' "$mark" "$1"; base64 -w0 "$f"; said "$1" "$f"; echo; done; }
+find /tmp/a -name 'crash-*' -size -1000k -printf '%s %p\\n' | sort -n | head -${MAX_CRASHES} | cut -d' ' -f2- | out crash
+find /tmp/c -type f -size -100k -printf '%s %p\\n' | sort -n | head -${MAX_SEEDS} | cut -d' ' -f2- | out input`;
+
+export function fuzzArgs(image: string, name: string, mark: string, program: string, seconds: number, l: NativeLimits): string[] {
+  const jobs = Math.max(1, Math.floor(l.cpus)), scratch = Math.max(32, Math.round(l.memoryMb / 4));
+  return ['run', '--rm', '-i', '--init', '--name', name, '--network', 'none', '--read-only', '--tmpfs', `/tmp:rw,size=${scratch}m`, '--user', '65534:65534', '--workdir', '/tmp', '--log-driver', 'none',
+    '-e', `ASAN_OPTIONS=${ASAN}`, '-e', 'HOME=/tmp', ...lockedDown(l, 256), image, 'bash', '-c', FUZZ, 'fuzz', mark, program, String(jobs), String(seconds), String(Math.max(64, Math.floor((l.memoryMb - scratch) / (jobs + 1))))];
 }
 
 /** Copies the source for a container, so the build works on a copy. Files that hold secrets and links that lead outside stay behind. */
@@ -144,6 +176,8 @@ export function stage(root: SourceRoot, to: string): { skipped: string[]; script
 export interface Sandbox {
   build(job: BuildJob): Promise<BuildResult>;
   run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult>;
+  /** Looks for inputs that crash a program, for this many seconds. */
+  fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void): Promise<FuzzResult>;
   hasImage(image: string): Promise<boolean>;
   removeImage(image: string): Promise<void>;
 }
@@ -219,6 +253,35 @@ export class DockerSandbox implements Sandbox {
   private async refused(proxy: string): Promise<string[]> {
     const r = await docker(['logs', proxy], { timeoutMs: 20_000 }).catch(() => null);
     return r?.code === 0 ? [...new Set([...r.output.matchAll(/^REFUSED ([\w.-]+)/gm)].map((m) => m[1]))].slice(0, 20) : [];
+  }
+
+  async fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void): Promise<FuzzResult> {
+    const id = randomBytes(5).toString('hex'), name = `delicti-fuzz-${id}`, mark = randomBytes(16).toString('hex');
+    const kill = () => { void docker(['kill', name], { timeoutMs: 20_000 }).catch(() => {}); };
+    const out: Buffer[] = [];
+    let size = 0, recent = '', stats: FuzzStats = { runs: 0, perSecond: 0, reached: 0, inputs: 0, crashes: 0, seconds: 0 }, started = false, told = 0;
+    const r = await docker(fuzzArgs(image, name, mark, p.path, seconds, l), {
+      input: `${seeds.filter((s) => s.length).slice(0, MAX_SEEDS).map((s) => s.toString('base64')).join('\n')}\n\n`, timeoutMs: seconds * 1000 + 240_000, signal, onTimeout: kill,
+      onOut: (d) => { size += d.length; if (size < 300_000_000) out.push(d); },
+      onErr: (d) => {
+        recent = (recent + d.toString('utf8')).slice(-20_000);
+        const s = parseStats(recent);
+        if (!s) return;
+        stats = s; started = true;
+        if (Date.now() - told > 2000) { told = Date.now(); onStats(s); }
+      },
+    });
+    if (r.code === 125) throw new Error(`Docker could not start the program: ${r.output.trim().slice(-400)}`);
+    const found = { crash: [] as FuzzResult['crashes'], input: [] as Buffer[] };
+    let kept = 0;
+    for (const line of Buffer.concat(out).toString('latin1').split('\n')) {
+      const m = /^(\w{32}) (crash|input) ([\w+/=]*)(?: ([\w+/=]*))?$/.exec(line);
+      if (!m || m[1] !== mark) continue;
+      const data = Buffer.from(m[3], 'base64');
+      if (m[2] === 'crash') found.crash.push({ input: data, output: m[4] === undefined ? null : Buffer.from(m[4], 'base64').toString('utf8') });
+      else if ((kept += data.length) <= MAX_CORPUS_BYTES) found.input.push(data);
+    }
+    return { started, stats, log: r.output, crashes: found.crash, corpus: found.input };
   }
 
   async run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult> {

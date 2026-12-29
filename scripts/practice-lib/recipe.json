@@ -1,5 +1,5 @@
 {
-  "script": "$CC $CFLAGS -fsanitize=fuzzer-no-link -Isrc -c src/tinymsg.c -o /tmp/tinymsg.o\n$CC $CFLAGS $FUZZER -Isrc /delicti/parse_fuzzer.c /tmp/tinymsg.o -o /delicti/parse_fuzzer\n",
+  "script": "$CC $CFLAGS -Isrc -c src/tinymsg.c -o /tmp/tinymsg.o\n$CC $CFLAGS $FUZZER -Isrc /delicti/parse_fuzzer.c /tmp/tinymsg.o -o /delicti/parse_fuzzer\n",
   "files": {
     "parse_fuzzer.c": "#include \"tinymsg.h\"\n\nint LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {\n  tinymsg_free(tinymsg_parse(data, size));\n  return 0;\n}\n"
   },

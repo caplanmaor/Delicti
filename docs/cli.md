@@ -22,11 +22,12 @@ This stops accidents. It can't stop an agent that sets out to get around it, bec
 
 ## C and C++ code
 
-This part is new, and so far it covers building and replaying. Delicti does not look for the crashing inputs itself yet. It needs Docker.
+This part is new and needs Docker. It builds the code with memory-error checks, looks for inputs that crash it, and replays each crash until it can be trusted.
 
 ```sh
 delicti start --source ./my-library
 delicti build recipe.json
+delicti fuzz parse --minutes 5 --seeds examples
 delicti replay parse crash.bin
 delicti crashes
 ```
@@ -35,7 +36,11 @@ The recipe is a JSON file with a build script and the test programs it makes. [s
 
 The build runs in a container, on a copy of your source without its secret files. While it builds, it can reach only package sites and GitHub. You allow the first build of each project yourself, with `delicti approve request <id>`. A container makes a hostile build script much less dangerous, but it is not as strong as a virtual machine.
 
+`fuzz` runs a test program on many changed inputs, starting from the examples you give it, with no network. It then replays what it found and counts crashes with the same cause once. Run it again to go on from where it stopped. Finding nothing is not proof that there is nothing: look at how many places in the code it reached.
+
 `replay` runs the input five times, each time in a new container with no network. A crash that is the same every time and inside the project's code becomes a finding that needs review. It is confirmed only when you say so, with `delicti approve crash <finding id>`, after checking that real outside input can reach the code and that the test program uses it correctly.
+
+Delicti keeps the last three builds of each project as Docker images, and its compilers as `delicti-native`. To remove them all: `docker image prune -a --filter label=dev.delicti=1`.
 
 ## In CI
 

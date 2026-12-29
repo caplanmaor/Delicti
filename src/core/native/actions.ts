@@ -1,15 +1,19 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import type { Engine } from '../engine.js';
-import { inside, type SourceRoot } from '../source.js';
-import { actorLabel, BlockedError } from '../types.js';
+import { inside, SECRET_FILE, type SourceRoot } from '../source.js';
+import type { NativeBuild } from '../store.js';
+import { actorLabel, BlockedError, type Actor } from '../types.js';
 import { judgeRuns, parseCrash, type Crash } from './crash.js';
 import { CFLAGS, DEFAULT_NATIVE_LIMITS, PACKAGE_HOSTS, type NativeLimits } from './sandbox.js';
 import type { Program, Recipe } from './recipe.js';
 
 const MAX_INPUT = 5_000_000;
 const KEEP_IMAGES = 3;
+/** How long looking through what a fuzzing run found may take, on top of the run itself. */
+const TRIAGE_MINUTES = 6;
 
 const name = z.string().regex(/^[\w.-]{1,60}$/, 'letters, digits, dots and dashes only');
 const added = z.string().regex(/^(?!.*\.\.)[\w.-]+(\/[\w.-]+)*$/, 'a relative path such as parse_fuzzer.c').max(200);
@@ -37,7 +41,7 @@ export function registerNative(e: Engine) {
       programs: z.array(program).min(1).max(20).describe('The test programs the script leaves behind.'),
       files: z.record(added, z.string().max(200_000)).default({}).describe('Files to add under /delicti, such as {"parse_fuzzer.c": "..."}. Keep your test programs here, not in /src, so a mistake in one is never taken for a bug in the project.'),
     }),
-    description: `Build a C or C++ project in a sealed container (Ubuntu 24.04 with clang, cmake, make, ninja, autotools and git) so its code can be tested. The script starts in /src, a copy of the source. CC, CXX, CFLAGS and CXXFLAGS are set to clang with memory-error checks (${CFLAGS}): use them. Link a libFuzzer test program with $FUZZER. Only package sites (Ubuntu, GitHub, PyPI, Conan) can be reached, and only while building. The first build of each source waits for the tester's approval. Returns a build id at once: follow it with native.builds. The recipe is kept, so the same build can be made again without you.`,
+    description: `Build a C or C++ project in a sealed container (Ubuntu 24.04 with clang, cmake, make, ninja, autotools and git) so its code can be tested. The script starts in /src, a copy of the source. CC, CXX, CFLAGS and CXXFLAGS are set to clang with memory-error checks (${CFLAGS}): use them. Link a libFuzzer test program with $CC $CFLAGS $FUZZER. Only package sites (Ubuntu, GitHub, PyPI, Conan) can be reached, and only while building. The first build of each source waits for the tester's approval. Returns a build id at once: follow it with native.builds. The recipe is kept, so the same build can be made again without you.`,
     asks: (en, p) => { const s = sourceOf(p.source); return en.store.kvGet<string[]>('native.approved', []).includes(s.path) ? null : `this is the first build of ${s.name}, which runs its build scripts in a container on this computer`; },
     run: (en, p, actor, _reason, ctx) => {
       const source = sourceOf(p.source);
@@ -80,6 +84,51 @@ export function registerNative(e: Engine) {
     },
   });
 
+  /** The build and program an action names, checked to be usable. */
+  const programOf = (en: Engine, p: { buildId?: number; source?: string; program: string }) => {
+    const build = p.buildId ? en.store.getBuild(p.buildId) : en.store.listBuilds().find((b) => b.status === 'ok' && b.image && (!p.source || b.source === p.source));
+    if (!build) throw new Error(p.buildId ? `No build ${p.buildId}` : 'There is no working build yet. Use native.build first.');
+    if (build.status !== 'ok' || !build.image) throw new Error(`Build ${build.id} cannot be used: ${build.image ? build.status : 'its image is gone, build it again'}.`);
+    const prog = build.recipe.programs.find((x: Program) => x.name === p.program);
+    if (!prog) throw new Error(`Build ${build.id} has no program ${p.program}. It has: ${build.recipe.programs.map((x: Program) => x.name).join(', ')}`);
+    return { build, image: build.image, prog };
+  };
+  type Run = { exitCode: number | null; output: string; crash: Crash | null };
+  const repeat = async (image: string, prog: Program, input: Buffer, times: number, limits: NativeLimits, signal: AbortSignal): Promise<Run[]> => {
+    const runs: Run[] = [];
+    for (let i = 0; i < times; i++) {
+      const r = await sandbox().run(image, prog, input, limits, signal);
+      if (signal.aborted) throw new BlockedError('It was stopped.');
+      runs.push({ ...r, crash: r.timedOut ? { type: 'timeout', access: null, frames: [], at: null, where: 'unknown' as const, resource: true, key: 'timeout', trace: r.output.slice(-2000) } : parseCrash(r.output, r.exitCode) });
+    }
+    return runs;
+  };
+  /** Judges the runs of one input and writes down what they show. The only place a crash becomes a finding. */
+  const record = (en: Engine, { actor, build, program, input, runs, leadId }: { actor: Actor; build: NativeBuild; program: string; input: Buffer; runs: Run[]; leadId: number | null }) => {
+    const store = en.store;
+    const v = judgeRuns(runs.map((r) => r.crash));
+    const out = runs[0].output.trimEnd();
+    if (!v.crash) return { verdict: v.verdict, why: v.why, exitCode: runs[0].exitCode, output: out.slice(-3000), crashId: null, findingId: null, type: null, at: null };
+    const same = store.listCrashes().find((c) => c.key === v.crash!.key && c.source === build.source && c.verdict === 'reproduced');
+    const crashId = store.addCrash({ author: actorLabel(actor), source: build.source, buildId: build.id, program, input, crash: v.crash, verdict: v.verdict, why: v.why, runs: runs.length, leadId });
+    let findingId: number | null = same?.findingId ?? null, note = v.why;
+    if (v.verdict === 'reproduced' && same?.rejected) note += ` The tester already looked at this one (crash ${same.id}) and rejected it: ${same.rejected}`;
+    else if (v.verdict === 'reproduced' && findingId) note += ` It is the same problem as finding ${findingId}.`;
+    else if (v.verdict === 'reproduced') {
+      const at = v.crash.at!;
+      findingId = store.addFinding({
+        author: actorLabel(actor), kind: 'crash', status: 'needs_review', leadId, requestIds: [],
+        title: `${describe(v.crash.type, v.crash.access)}: ${at.fn.replace(/\(.*$/, '')} in ${at.file!.replace(/^\/src\//, '')}:${at.line}`,
+        proof: `${v.why} Not confirmed: somebody has to check that real outside input can reach it, and that the test program uses the code correctly.`,
+        evidence: { crashId, trace: v.crash.trace, program, buildId: build.id },
+      });
+      en.placeFinding(findingId, [], leadId, actor);
+    }
+    if (findingId) store.setCrashFinding(crashId, findingId);
+    en.changed('findings', 'access', 'leads');
+    return { verdict: v.verdict, why: note, crashId, findingId, type: v.crash.type, access: v.crash.access, at: v.crash.at, trace: v.crash.trace };
+  };
+
   e.define({
     name: 'native.replay', tool: 'native', effect: 'compute', hidden: noSource,
     schema: z.object({
@@ -92,45 +141,68 @@ export function registerNative(e: Engine) {
     description: 'Run a test program on one input, several times, each in a new container with no network. A crash that is the same every time and inside the project\'s own code becomes a finding that waits for the tester\'s review: say on it, with findings.setOpinion, how outside input reaches this code. A crash in your test program, one that comes and goes, or one from running out of memory or time does not.',
     run: async (en, p, actor, _reason, ctx) => {
       if ([p.text, p.base64, p.file].filter((x) => x !== undefined).length !== 1) throw new Error('Give the input one way: text, base64 or file.');
-      const build = p.buildId ? en.store.getBuild(p.buildId) : en.store.listBuilds().find((b) => b.status === 'ok' && b.image && (!p.source || b.source === p.source));
-      if (!build) throw new Error(p.buildId ? `No build ${p.buildId}` : 'There is no working build yet. Use native.build first.');
-      if (build.status !== 'ok' || !build.image) throw new Error(`Build ${build.id} cannot be used: ${build.image ? build.status : 'its image is gone, build it again'}.`);
-      const prog = build.recipe.programs.find((x: Program) => x.name === p.program);
-      if (!prog) throw new Error(`Build ${build.id} has no program ${p.program}. It has: ${build.recipe.programs.map((x: Program) => x.name).join(', ')}`);
+      const { build, image, prog } = programOf(en, p);
       const input = p.file !== undefined ? readInput(sourceOf(p.source ?? build.source), p.file) : p.base64 !== undefined ? Buffer.from(p.base64, 'base64') : Buffer.from(p.text!, 'utf8');
-      const store = en.store, image = build.image;
       return en.compute(`replay of ${p.program}`, (p.runs * en.nativeLimits.replaySeconds) / 60, async (signal, limits) => {
         if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
-        const runs: { exitCode: number | null; output: string; crash: Crash | null }[] = [];
-        for (let i = 0; i < p.runs; i++) {
-          const r = await sandbox().run(image, prog, input, limits, signal);
-          if (signal.aborted) throw new BlockedError('The replay was stopped.');
-          runs.push({ ...r, crash: r.timedOut ? { type: 'timeout', access: null, frames: [], at: null, where: 'unknown' as const, resource: true, key: 'timeout', trace: r.output.slice(-2000) } : parseCrash(r.output, r.exitCode) });
-        }
-        return () => {
-          const v = judgeRuns(runs.map((r) => r.crash));
-          const out = runs[0].output.trimEnd();
-          if (!v.crash) return { result: { verdict: v.verdict, why: v.why, exitCode: runs[0].exitCode, output: out.slice(-3000) } };
-          const same = store.listCrashes().find((c) => c.key === v.crash!.key && c.source === build.source && c.verdict === 'reproduced');
-          const crashId = store.addCrash({ author: actorLabel(actor), source: build.source, buildId: build.id, program: p.program, input, crash: v.crash, verdict: v.verdict, why: v.why, runs: p.runs, leadId: ctx.leadId });
-          let findingId: number | null = same?.findingId ?? null, note = v.why;
-          if (v.verdict === 'reproduced' && same?.rejected) note += ` The tester already looked at this one (crash ${same.id}) and rejected it: ${same.rejected}`;
-          else if (v.verdict === 'reproduced' && findingId) note += ` It is the same problem as finding ${findingId}.`;
-          else if (v.verdict === 'reproduced') {
-            const at = v.crash.at!;
-            findingId = store.addFinding({
-              author: actorLabel(actor), kind: 'crash', status: 'needs_review', leadId: ctx.leadId, requestIds: [],
-              title: `${describe(v.crash.type, v.crash.access)}: ${at.fn.replace(/\(.*$/, '')} in ${at.file!.replace(/^\/src\//, '')}:${at.line}`,
-              proof: `${v.why} Not confirmed: somebody has to check that real outside input can reach it, and that the test program uses the code correctly.`,
-              evidence: { crashId, trace: v.crash.trace, program: p.program, buildId: build.id },
-            });
-            en.placeFinding(findingId, [], ctx.leadId, actor);
-          }
-          if (findingId) store.setCrashFinding(crashId, findingId);
-          en.changed('findings', 'access', 'leads');
-          return { result: { verdict: v.verdict, why: note, crashId, findingId, type: v.crash.type, access: v.crash.access, at: v.crash.at, trace: v.crash.trace }, detail: `crash ${crashId}` };
-        };
+        const runs = await repeat(image, prog, input, p.runs, limits, signal);
+        return () => { const result = record(en, { actor, build, program: p.program, input, runs, leadId: ctx.leadId }); return { result, detail: result.crashId ? `crash ${result.crashId}` : undefined }; };
       }).then((done) => done());
+    },
+  });
+
+  e.define({
+    name: 'native.fuzz', tool: 'native', effect: 'compute', hidden: noSource,
+    schema: z.object({
+      program: name.describe('The name of a libFuzzer test program from the build: one linked with $FUZZER.'), buildId: z.number().int().optional().describe('Default: the latest build that worked.'), source: z.string().optional(),
+      minutes: z.number().min(0.1).max(60).default(5),
+      seeds: z.array(z.string().max(400)).max(50).default([]).describe('Files or folders in the source to start from, such as tests/data. Real examples of the format help more than time does.'),
+    }),
+    description: 'Look for inputs that crash a test program, by running it on many changed inputs in a container with no network. Every crash found is replayed in clean containers, as native.replay does, and crashes with the same cause are counted once. A later run on the same program goes on from the inputs this one found. Returns an id at once: follow it with native.fuzzing. If the number of places reached stops growing early, the test program or the starting inputs do not get past a check in the code: read it, and improve them.',
+    run: (en, p, actor, _reason, ctx) => {
+      if (en.computing) throw new BlockedError(`${en.computing} is still running. Wait for it to end.`);
+      const { build, image, prog } = programOf(en, p);
+      const store = en.store, seconds = Math.round(p.minutes * 60);
+      const seeds = p.seeds.flatMap((x) => readSeeds(sourceOf(p.source ?? build.source), x));
+      seeds.push(...store.lastCorpus(build.source, p.program));
+      const id = store.addFuzz({ author: actorLabel(actor), source: build.source, buildId: build.id, program: p.program, minutes: p.minutes, leadId: ctx.leadId });
+      const work = en.compute(`fuzzing ${p.program}`, p.minutes + TRIAGE_MINUTES, async (signal, limits) => {
+        if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
+        const r = await sandbox().fuzz(image, prog, seeds, seconds, limits, signal, (s) => { if (!signal.aborted) { store.fuzzStats(id, s); en.changed('native'); } });
+        if (signal.aborted) throw new BlockedError('It was stopped.');
+        if (!r.started) return () => { store.endFuzz(id, { status: 'failed', why: `${p.program} did not run as a fuzzer. Link it with $FUZZER and give it LLVMFuzzerTestOneInput, then read the log.`, stats: r.stats, log: r.log, crashIds: [], corpus: [] }); };
+        // What each printed says which are the same. That only picks one of each to replay: it is the clean replay that counts.
+        const until = Date.now() + (TRIAGE_MINUTES - 1) * 60_000, groups = new Map<string, Buffer>(), looked = r.crashes.filter((c) => c.output !== null);
+        for (const c of looked) { const key = parseCrash(c.output!, null)?.key ?? 'none'; if (!groups.has(key)) groups.set(key, c.input); }
+        const judged: { input: Buffer; runs: Run[] }[] = [];
+        for (const input of groups.values()) if (Date.now() < until) judged.push({ input, runs: await repeat(image, prog, input, 5, limits, signal) });
+        return () => {
+          const results = judged.map((j) => record(en, { actor, build, program: p.program, ...j, leadId: ctx.leadId }));
+          const good = results.filter((x) => x.verdict === 'reproduced').length, left = r.crashes.length - looked.length + groups.size - judged.length;
+          const why = [!r.crashes.length ? 'It found no crash. That is not proof that there is none.' : `${r.crashes.length} crashing input${r.crashes.length === 1 ? '' : 's'}, ${good} different crash${good === 1 ? '' : 'es'} reproduced in the project.`,
+            left > 0 ? `${left} ${left === 1 ? 'was' : 'were'} not looked at.` : '', r.stats.reached < 10 ? 'It reached very little code, so this says next to nothing. Check the test program and give it starting inputs.' : ''].filter(Boolean).join(' ');
+          store.endFuzz(id, { status: 'done', why, stats: r.stats, log: r.log, crashIds: results.flatMap((x) => (x.crashId ? [x.crashId] : [])), corpus: r.corpus });
+        };
+      });
+      void work.then((done) => done()).catch((err) => {
+        try { store.endFuzz(id, { status: 'failed', why: err instanceof Error ? err.message : String(err), stats: null, log: '', crashIds: [], corpus: [] }); } catch { /* closed */ }
+      }).finally(() => en.changed('native'));
+      return { result: { fuzzId: id, status: 'running', startingInputs: seeds.length, next: `native.fuzzing with id ${id} and waitSeconds says how it goes` }, detail: `fuzzing ${id}` };
+    },
+  });
+
+  e.define({
+    name: 'native.fuzzing', tool: 'native', effect: 'read', hidden: noSource,
+    schema: z.object({ id: z.number().int().optional(), waitSeconds: z.number().int().min(0).max(120).default(0).describe('Wait this long for a running one to end.'), logLines: z.number().int().min(0).max(2000).default(0) }),
+    description: 'Fuzzing runs, newest first: inputs tried, how fast, places in the code reached, and crashes. With an id: one run, with the crashes that were replayed.',
+    run: async (en, p) => {
+      if (!p.id) return { result: en.store.listFuzz().map(({ log: _l, ...f }) => f) };
+      const until = Date.now() + p.waitSeconds * 1000;
+      let f = en.store.getFuzz(p.id);
+      while (f?.status === 'running' && Date.now() < until) { await new Promise((r) => setTimeout(r, 300)); f = en.store.getFuzz(p.id); }
+      if (!f) throw new Error(`No fuzzing run ${p.id}`);
+      const { log, ...rest } = f, lines = p.logLines || (f.status === 'failed' ? 40 : 0);
+      return { result: { ...rest, crashes: f.crashIds.map((id) => en.store.getCrash(id)!).map((c) => ({ id: c.id, type: c.type, access: c.access, at: c.at, verdict: c.verdict, why: c.why, findingId: c.findingId })), ...(lines ? { log: log.trimEnd().split('\n').slice(-lines).join('\n') } : {}) } };
     },
   });
 
@@ -181,6 +253,13 @@ export const describe = (type: string, access: string | null) => {
   const plain: Record<string, string> = { 'heap-buffer-overflow': 'Heap buffer overflow', 'stack-buffer-overflow': 'Stack buffer overflow', 'global-buffer-overflow': 'Global buffer overflow', 'heap-use-after-free': 'Use after free', 'attempting-double-free': 'Double free', attempting: 'Bad free', 'stack-overflow': 'Stack overflow', SEGV: 'Invalid memory access' };
   return `${plain[type] ?? type.replace(/-/g, ' ')}${access ? ` (${access})` : ''}`;
 };
+
+/** A file, or the files directly in a folder, to start fuzzing from. */
+function readSeeds(root: SourceRoot, rel: string): Buffer[] {
+  const at = inside(root, rel);
+  const files = fs.statSync(at).isDirectory() ? fs.readdirSync(at, { withFileTypes: true }).filter((f) => f.isFile()).map((f) => path.join(at, f.name)).slice(0, 1000) : [at];
+  return files.filter((f) => !SECRET_FILE.test(path.basename(f)) && fs.statSync(f).size <= 100_000).map((f) => fs.readFileSync(f));
+}
 
 function readInput(root: SourceRoot, file: string): Buffer {
   const at = inside(root, file);

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { callTool, Engine, listTools, TESTER } from '../src/core/index.js';
 import { recipeText } from '../src/core/native/recipe.js';
 import { judgeRuns, parseCrash } from '../src/core/native/crash.js';
-import { DEFAULT_NATIVE_LIMITS, DockerSandbox, replayArgs, stage, type BuildJob, type RunResult, type Sandbox } from '../src/core/native/sandbox.js';
+import { DEFAULT_NATIVE_LIMITS, DockerSandbox, fuzzArgs, parseStats, replayArgs, stage, type BuildJob, type FuzzResult, type RunResult, type Sandbox } from '../src/core/native/sandbox.js';
 
 const LIB = path.resolve('scripts/practice-lib');
 const recipe = JSON.parse(fs.readFileSync(path.join(LIB, 'recipe.json'), 'utf8'));
@@ -50,6 +50,13 @@ describe('what a person sees before allowing a build', () => {
 });
 
 describe('the container', () => {
+  it('fuzzes under the same limits, and reads how it goes', () => {
+    const args = fuzzArgs('img', 'n', 'mark', '/delicti/p; id', 60, DEFAULT_NATIVE_LIMITS).join('\0');
+    for (const x of ['--network\0none', '--read-only', '--cap-drop\0ALL', '--user\x0065534:65534', '--memory\x002048m']) expect(args).toContain(x);
+    expect(args).toMatch(/\0fuzz\0mark\0\/delicti\/p; id\x002\x0060\x00512$/);
+    expect(parseStats('#10: cov: 1 ft: 1 corp: 1 exec/s: 0 oom/timeout/crash: 0/0/0 time: 1s job: 1\n#765646: cov: 4 ft: 4 corp: 3 exec/s: 0 oom/timeout/crash: 0/0/37 time: 8s job: 38 dft_time: 0\n')).toEqual({ runs: 765646, reached: 4, inputs: 3, crashes: 37, seconds: 8, perSecond: 95706 });
+    expect(parseStats('usage: x')).toBeNull();
+  });
   it('runs a crash with no network, no privileges and nothing to write to', () => {
     const args = replayArgs('img', 'n', { name: 'p', path: '/delicti/p; rm -rf /', args: ['{input}', '$(id)'] }, DEFAULT_NATIVE_LIMITS);
     const has = (...x: string[]) => expect(args.join('\0')).toContain(x.join('\0'));
@@ -93,13 +100,15 @@ const build = async (over: Record<string, unknown> = {}) => {
 };
 
 describe('building and replaying, with the container stood in for', () => {
-  let answers: RunResult[], jobs: BuildJob[], hold: Promise<void> | null;
+  let answers: RunResult[], jobs: BuildJob[], hold: Promise<void> | null, found: FuzzResult, seeded: string[][];
   const out = (output: string, exitCode = 77): RunResult => ({ output, exitCode, ms: 1, timedOut: false });
   beforeEach(async () => {
-    answers = []; jobs = []; hold = null;
+    answers = []; jobs = []; hold = null; seeded = [];
+    found = { started: true, stats: { runs: 100, perSecond: 10, reached: 50, inputs: 2, crashes: 3, seconds: 10 }, log: '', crashes: [], corpus: [Buffer.from('kept')] };
     await open({
       build: async (j) => { jobs.push(j); await Promise.race([hold, new Promise((r) => j.signal.addEventListener('abort', r))]); return { ok: !j.signal.aborted, why: 'Built.', log: 'log', image: 'img', skipped: [], refused: [] }; },
       run: async () => answers.length > 1 ? answers.shift()! : answers[0],
+      fuzz: async (_i, _p, seeds) => { seeded.push(seeds.map(String)); return found; },
       hasImage: async () => true, removeImage: async () => {},
     });
   });
@@ -150,6 +159,25 @@ describe('building and replaying, with the container stood in for', () => {
     expect((await call('native_replay', { program: 'parse', text: 'x' })).result).toMatchObject({ verdict: 'unstable', findingId: null });
     expect(e.store.listFindings()).toHaveLength(0);
   });
+  it('replays what fuzzing finds, counts one cause once, and goes on from its inputs next time', async () => {
+    await build();
+    found.crashes = ['b', 'cc', 'aaa'].map((x) => ({ input: Buffer.from(x), output: asan(IN_LIB) }));
+    found.crashes.push({ input: Buffer.from('dddd'), output: null });
+    answers = [out(asan(IN_LIB))];
+    const id = (await call('native_fuzz', { program: 'parse', minutes: 0.1, seeds: ['examples'] })).result.fuzzId;
+    const f = (await call('native_fuzzing', { id, waitSeconds: 5 })).result;
+    expect(f).toMatchObject({ status: 'done', crashes: [{ verdict: 'reproduced', findingId: 1 }] });
+    expect(f.why).toContain('4 crashing inputs, 1 different crash reproduced in the project. 1 was not looked at.');
+    // The smallest input that shows it is the one that is kept.
+    expect(e.store.crashInput(f.crashes[0].id).toString()).toBe('b');
+    expect(e.store.listFindings()).toMatchObject([{ status: 'needs_review' }]);
+    found.crashes = []; found.stats.reached = 2;
+    const next = (await call('native_fuzz', { program: 'parse', minutes: 0.1 })).result.fuzzId;
+    expect((await call('native_fuzzing', { id: next, waitSeconds: 5 })).result.why).toMatch(/not proof that there is none.*very little code/);
+    expect(seeded[0]).toHaveLength(2);
+    expect(seeded[1]).toEqual(['kept']);
+    expect((await call('native_fuzz', { program: 'parse', minutes: 0.1, seeds: ['../../package.json'] })).status).not.toBe('ok');
+  });
   it('holds to one job at a time, the time limit and take over', async () => {
     let free!: () => void;
     hold = new Promise((r) => { free = r; });
@@ -182,6 +210,16 @@ describe.skipIf(!process.env.DELICTI_DOCKER)('for real, in Docker', () => {
     expect((await call('native_replay', { program: 'parse', file: 'examples/good.bin' })).result.verdict).toBe('no-crash');
     const r = (await call('native_replay', { program: 'parse', file: 'examples/bad.bin' })).result;
     expect(r).toMatchObject({ verdict: 'reproduced', type: 'heap-buffer-overflow', access: 'write', at: { fn: 'read_name', file: '/src/src/tinymsg.c' } });
+  });
+  it('finds the planted bug by itself, starting from a good example', { timeout: 900_000 }, async () => {
+    await build();
+    const id = (await call('native_fuzz', { program: 'parse', minutes: 0.3, seeds: ['examples/good.bin'] })).result.fuzzId;
+    const f = (await call('native_fuzzing', { id, waitSeconds: 110 })).result;
+    expect(f.why).toContain('1 different crash reproduced');
+    expect(f.crashes.filter((c: any) => c.verdict === 'reproduced')).toMatchObject([{ type: 'heap-buffer-overflow', at: { fn: 'read_name' }, findingId: 1 }]);
+    expect(f.stats.reached).toBeGreaterThan(10);
+    expect(e.store.lastCorpus('practice-lib', 'parse').length).toBeGreaterThan(1);
+    console.log(f.stats, f.why);
   });
   it('keeps a hostile build in', { timeout: 900_000 }, async () => {
     const probe = `

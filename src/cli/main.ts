@@ -42,6 +42,7 @@ Test
 C and C++ code (needs Docker)
   build <recipe.json>    build the source in a sealed container. The first time, a person allows it
   replay <program> <input file>     run one input in clean containers and see whether it crashes every time
+  fuzz <program>         look for inputs that crash it      --minutes 5  --seeds <file or folder in the source>
   crashes [id]           what crashed      --save <file>  the input that did it
 
 Everything else
@@ -335,6 +336,22 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     if (!fs.existsSync(file)) throw new UsageError(`There is no file ${file}.`);
     const r = need(await c.call('native_replay', { program, base64: fs.readFileSync(file).toString('base64'), reason: v.reason ?? `Replay ${path.basename(file)}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...(v.runs ? { runs: int(v.runs, '--runs') } : {}), ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}) }));
     say(`${r.verdict === 'reproduced' ? 'CRASH REPRODUCED, needs review' : r.verdict === 'no-crash' ? 'No crash' : `Not counted (${r.verdict})`}. ${r.why}${r.crashId ? `\nCrash ${r.crashId}${r.findingId ? `, finding ${r.findingId}` : ''}\n\n${r.trace}` : r.output ? `\n\n${r.output}` : ''}`);
+  },
+  async fuzz(args) {
+    const { values: v, positionals: [program] } = parse(args, { minutes: { type: 'string' }, seeds: { type: 'string', multiple: true }, build: { type: 'string' }, reason: { type: 'string' }, lead: { type: 'string' } });
+    if (!program) throw new UsageError('fuzz <program> --minutes 5 --seeds tests/data');
+    const minutes = v.minutes ? Number(v.minutes) : 5;
+    if (!(minutes >= 0.1 && minutes <= 60)) throw new UsageError('--minutes has to be from 0.1 to 60.');
+    const { fuzzId, startingInputs } = need(await c.call('native_fuzz', { program, minutes, seeds: ((v.seeds ?? []) as string[]).map(unmangle), reason: v.reason ?? `Fuzz ${program}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}) }));
+    say(`Fuzzing ${program} for ${minutes} minutes from ${plural(startingInputs, 'starting input')}. Run ${fuzzId}.`);
+    for (;;) {
+      const f = need(await c.call('native_fuzzing', { id: fuzzId, waitSeconds: 30 }));
+      if (f.stats) say(`  ${f.stats.seconds}s: ${f.stats.runs.toLocaleString('en')} inputs tried, ${f.stats.perSecond.toLocaleString('en')} a second, ${f.stats.reached} places reached, ${plural(f.stats.crashes, 'crash').replace(/crashs$/, 'crashes')}`);
+      if (f.status === 'running') continue;
+      say(`${f.log ? `${f.log}\n` : ''}\n${f.status === 'done' ? 'Done.' : 'Failed.'} ${f.why}`);
+      for (const x of f.crashes) say(`  crash ${x.id}  ${x.verdict}  ${x.type}${x.at ? ` in ${x.at.fn} (${x.at.file}:${x.at.line})` : ''}${x.findingId ? `, finding ${x.findingId}` : ''}`);
+      return f.status === 'done' ? 0 : 1;
+    }
   },
   async crashes(args) {
     const { values: v, positionals: [id] } = parse(args, { save: { type: 'string' } });
