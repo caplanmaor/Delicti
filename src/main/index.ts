@@ -143,7 +143,13 @@ async function main() {
   else await win.loadFile(path.join(here, '../renderer/index.html'));
 
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => { void proxy.stop(); void mcp.stop(); void callbacks.stop(); });
+  let ended = false;
+  app.on('before-quit', (ev) => {
+    void proxy.stop(); void mcp.stop(); void callbacks.stop();
+    if (ended) return;
+    ev.preventDefault();
+    void engine.endJobs().finally(() => { ended = true; app.quit(); });
+  });
 }
 
 main().catch((err) => { console.error(err); app.exit(1); });

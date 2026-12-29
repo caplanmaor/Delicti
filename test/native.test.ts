@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -454,9 +455,16 @@ $CC /tmp/w.c -o /delicti/w`;
     expect(r.output).toContain('write=no');
     expect(r.output).toContain('shadow=no');
     // Nothing is left behind.
-    const { execFileSync } = await import('node:child_process');
     expect(execFileSync('docker', ['ps', '-aq', '--filter', 'label=dev.delicti=1'], { encoding: 'utf8' }).trim()).toBe('');
     expect(execFileSync('docker', ['network', 'ls', '-q', '--filter', 'label=dev.delicti=1'], { encoding: 'utf8' }).trim()).toBe('');
+  });
+  it('leaves no container behind when it is closed during a build', { timeout: 120_000 }, async () => {
+    const left = () => execFileSync('docker', ['ps', '-aq', '--filter', 'label=dev.delicti=1'], { encoding: 'utf8' }).split('\n').filter(Boolean);
+    const before = left(), going = build({ script: 'sleep 300' });
+    while (left().length < before.length + 2) await new Promise((r) => setTimeout(r, 300));
+    await e.endJobs();
+    expect(left().filter((id) => !before.includes(id))).toEqual([]);
+    expect((await going).status).toBe('failed');
   });
   it('ends a build that takes too long or too much memory', { timeout: 900_000 }, async () => {
     await e.dispatch(TESTER, 'native.setLimits', { buildMinutes: 0.15, memoryMb: 256 });

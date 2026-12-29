@@ -120,6 +120,11 @@ export class Engine extends EventEmitter {
   get task(): TaskState { return this.store.kvGet('task', DEFAULT_TASK); }
   set task(t: TaskState) { if (t.takenOver) this.stopJobs(); this.store.kvSet('task', t); this.changed('task'); }
   private stopJobs() { for (const j of this.jobs) { j.stop.abort(); j.go?.(); } }
+  /** Ends all container work and waits until the containers are gone. Without the wait, they go on running after Delicti has closed. */
+  async endJobs(atMostMs = 20_000): Promise<void> {
+    this.stopJobs();
+    for (const until = Date.now() + atMostMs; this.jobs.size && Date.now() < until;) await new Promise((r) => setTimeout(r, 50));
+  }
   /** Jobs that wait for a free place. */
   get queued(): number { return [...this.jobs].filter((j) => j.go).length; }
   get nativeLimits(): NativeLimits { return nativeLimitsOf(this.store.kvGet<Partial<NativeLimits>>('native.limits', {})); }

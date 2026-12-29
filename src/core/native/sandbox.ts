@@ -86,6 +86,8 @@ interface Out { code: number | null; output: string; timedOut: boolean; ms: numb
 /** Runs docker itself. Arguments go as a list, never through a shell. */
 function docker(args: string[], o: { input?: Buffer | string; onOut?: (d: Buffer) => void; onErr?: (d: Buffer) => void; timeoutMs?: number; signal?: AbortSignal; onTimeout?: () => void } = {}): Promise<Out> {
   return new Promise((resolve, reject) => {
+    // A stop that came between two steps counts for the next one too. Otherwise it would run on with nobody listening.
+    if (o.signal?.aborted) { reject(new Error('It was stopped.')); return; }
     const t0 = Date.now();
     const child = spawn('docker', args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     // The start says what was run and the end says what went wrong, so both are kept.

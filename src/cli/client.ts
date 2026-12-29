@@ -71,7 +71,8 @@ export class Client {
   async stop(): Promise<boolean> {
     if (!(await this.running())) return false;
     await this.control('stop');
-    for (let i = 0; i < 50 && fs.existsSync(infoFile(this.dataDir)); i++) await new Promise((r) => setTimeout(r, 50));
+    // Containers are ended first, which can take a while on a busy computer.
+    for (let i = 0; i < 500 && fs.existsSync(infoFile(this.dataDir)); i++) await new Promise((r) => setTimeout(r, 50));
     return true;
   }
 }

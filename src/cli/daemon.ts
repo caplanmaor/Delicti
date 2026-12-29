@@ -120,6 +120,7 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
     for (const r of engine.running.values()) r.cancelled = true;
     tokens.revoke(CLIENT);
     await Promise.race([Promise.all([mcp.stop(), callbacks.stop()]), new Promise((r) => setTimeout(r, 1000))]);
+    await engine.endJobs();
     projects.note(targetOf());
     engine.close();
     // Last, because the stop command waits for it, and a new start may follow right after.
