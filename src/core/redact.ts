@@ -11,6 +11,8 @@ const KEY_VALUE = /(?<!\{\{)\b([\w.-]*(?:secret|passw(?:or)?d|api[_-]?key|access
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)([^\s/@]{6,})(@)/gi;
 const JSON_SECRET = /("(?:[\w-]*(?:token|secret|password|passwd|api_?key|session)[\w-]*)"\s*:\s*")([^"\\{}]{6,})(")/gi;
 const PLACEHOLDER = /\{\{secret:[0-9a-f]{10}\}\}/g;
+/** The same after a program such as Python put it into an address. */
+const ENCODED = /%7B%7Bsecret(?::|%3A)([0-9a-f]{10})%7D%7D/gi;
 const COOKIE_ATTRS = /^(path|domain|expires|max-age|samesite|secure|httponly|priority|partitioned)$/i;
 
 export const isSecretHeader = (name: string) => SECRET_HEADER.test(name);
@@ -27,7 +29,8 @@ export class Redactor {
   }
 
   private hide(value: string): string {
-    if (!value || /^\{\{secret:[0-9a-f]{10}\}\}$/.test(value)) return value;
+    // A setting such as `remember=true` is not a secret, and hiding it would hide the word everywhere.
+    if (!value || /^(true|false|null|undefined|\d{1,3})$/i.test(value) || /^\{\{secret:[0-9a-f]{10}\}\}$/.test(value)) return value;
     let p = this.byValue.get(value);
     if (!p) {
       p = `{{secret:${createHash('sha256').update(value).digest('hex').slice(0, 10)}}}`;
@@ -84,7 +87,7 @@ export class Redactor {
   }
 
   restoreText(text: string): string {
-    return text.replace(PLACEHOLDER, (p) => this.byPlaceholder.get(p) ?? p);
+    return text.replace(PLACEHOLDER, (p) => this.byPlaceholder.get(p) ?? p).replace(ENCODED, (p, id: string) => { const v = this.byPlaceholder.get(`{{secret:${id.toLowerCase()}}}`); return v === undefined ? p : encodeURIComponent(v); });
   }
 
   redactDeep<T>(v: T): T { return this.walk(v, (s) => this.redactText(s)); }

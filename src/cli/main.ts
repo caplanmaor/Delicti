@@ -77,7 +77,8 @@ Wide first, deep later
   suspect @<file>        write down suspicions while you read, one a line: what may be wrong | where | cheapest test
                          Or one: suspect "<what>" --at <file:line> --test "<text>"
   suspects [--all]       the ones not tested yet, or all with how they came out
-  settle <ids> "<what the test showed>" --no, or --shown --requests <request ids>
+  settle <ids> "<what the test showed>" --no, or --shown --requests <request ids>,
+                         or --untested when you never tried it
   via                    a proxy address for your own scripts, so that they are recorded and limited like send
   script <file.sh|file.py>   run your own script in a clean copy of what you built    --file <input> (repeat)
                          --seconds 60  --out <folder for what it leaves in /tmp/out>
@@ -308,7 +309,7 @@ ${METHOD}
 
 With Delicti:
 - Write suspicions down with: suspect @ideas.txt   one a line: what may be wrong | file:line or address | cheapest test
-  suspects lists them. settle 3,4 "what the test showed" --no, or --shown --requests 12,15. next says what is best to do now.
+  suspects lists them. settle 3,4 "what the test showed" --no, or --shown --requests 12,15, or --untested with why. next says what is best to do now.
 - One request: send GET /api/me --as alice. Many: write a script. "via" prints a proxy address. Python, curl or anything else that sends through it is recorded and limited like send:
     p = "<the address via prints>"; s = requests.Session(); s.proxies = {"http": p}
     r = s.get("http://localhost:3000/api/notes/1", headers={"X-Delicti-As": "bob"}); print(r.status_code, r.headers["X-Delicti-Request"], r.text[:200])
@@ -600,16 +601,16 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
   async suspects(args) {
     const { values: v } = parse(args, { all: { type: 'boolean' } });
     const { ideas, time } = need(await c.call('ideas_list', { all: !!v.all }));
-    const mark: Record<string, string> = { open: '', shown: 'SHOWN: ', no: 'no: ' };
+    const mark: Record<string, string> = { open: '', shown: 'SHOWN: ', no: 'no: ', left: 'not tested: ' };
     say(ideas.length ? ideas.map((i: any) => `  ${String(i.id).padStart(3)}  ${i.text}${i.where ? `  [${i.where}]` : ''}${i.state === 'open' ? (i.test ? `\n       test: ${i.test}` : '') : `\n       ${mark[i.state]}${i.note}`}`).join('\n') : v.all ? 'Nothing was written down yet.' : 'None left to test. suspects --all shows how each came out.');
     if (time) say(`\n${time.used} of ${time.of} minutes used.`);
   },
   async settle(args) {
-    const { values: v, positionals: [ids, note] } = parse(args, { shown: { type: 'boolean' }, no: { type: 'boolean' }, requests: { type: 'string' }, reason: { type: 'string' } });
-    if (!ids || !note || !!v.shown === !!v.no) throw new UsageError('settle <ids, with commas> "<what the test showed>" --no, or --shown --requests <request ids>');
-    const list = (t: string, what: string) => t.split(',').map((x) => int(x.trim(), what));
-    const r = need(await c.call('ideas_settle', { ids: list(ids, 'The number of a suspicion'), shown: !!v.shown, note: await value(note), ...(v.requests ? { requestIds: list(v.requests, 'A request id') } : {}), reason: v.reason ?? note.slice(0, 200) }));
-    say(`${v.shown ? `Kept as shown${r.leadId ? `, on lead ${r.leadId} with its requests` : ''}. If a proof rule fits, use it now.` : 'Kept as not so.'} ${plural(r.open, 'suspicion')} to test.`);
+    const { values: v, positionals: [ids, note] } = parse(args, { shown: { type: 'boolean' }, no: { type: 'boolean' }, untested: { type: 'boolean' }, requests: { type: 'string' }, reason: { type: 'string' } });
+    if (!ids || !note || [v.shown, v.no, v.untested].filter(Boolean).length !== 1) throw new UsageError('settle <ids, with commas> "<what the test showed>" --no, or --shown --requests <request ids>, or --untested when you never tried it');
+    const list = (t: string, what: string) => t.split(/[\s,]+/).filter(Boolean).map((x) => int(x, what));
+    const r = need(await c.call('ideas_settle', { ids: list(ids, 'The number of a suspicion'), shown: !!v.shown, ...(v.untested ? { untested: true } : {}), note: await value(note), ...(v.requests ? { requestIds: list(v.requests, 'A request id') } : {}), reason: v.reason ?? note.slice(0, 200) }));
+    say(`${v.shown ? `Kept as shown${r.leadId ? `, on lead ${r.leadId} with its requests` : ''}. If a proof rule fits, use it now.` : v.untested ? 'Kept as not tested.' : 'Kept as not so.'} ${plural(r.open, 'suspicion')} to test.`);
   },
   async via() {
     const { url } = await c.control('via', {}) as { url: string };
@@ -834,7 +835,8 @@ The address works until the test is stopped.`);
     const md = need(await c.call('findings_report')).markdown as string;
     if (v.out) { fs.writeFileSync(v.out, md, 'utf8'); say(`Saved ${path.resolve(v.out)}`); } else say(md);
     // Early stopping is the most common way to miss something, so what is left is said once more, at the moment it is easy to stop.
-    const left = need<{ left: string[] }>(await c.call('leads_coverage')).left;
+    const left = need<{ left: string[] }>(await c.call('leads_coverage')).left, { time } = need(await c.call('ideas_list'));
+    if (time && time.used < time.of * 0.8) say(`\nYou have used ${time.used} of ${time.of} minutes. Do not stop here: read what you have not read, write down more suspicions, and test them.`);
     if (left.length) say(`\nThe report says what was not done: ${left.join(', ')}. If you were given more time than you used, go on: test the suspicions that are left, read the code nobody has read, write down more, and report again. The checks that are left are the least of it.`);
   },
   guide: ([part, more]) => say(part === 'code' ? (more === 'more' ? MORE_CODE_GUIDE() : CODE_GUIDE()) : part === 'more' ? MORE_GUIDE() : part === 'ai' ? INSTRUCTIONS.split('\n').filter((l) => ONLY_AI.test(l)).join('\n') : GUIDE()),

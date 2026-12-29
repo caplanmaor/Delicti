@@ -7,7 +7,7 @@ import { actorLabel, BlockedError } from './types.js';
  * Suspicions, written down while reading and tested one after another. Comparing runs showed that what gets missed is seldom
  * code nobody read: it was on the screen, looked odd or not, and was never written down, because the work had gone deep on something else.
  */
-export interface Idea { id: number; ts: number; author: string; text: string; where: string; test: string; state: 'open' | 'shown' | 'no'; note: string; leadId: number | null }
+export interface Idea { id: number; ts: number; author: string; text: string; where: string; test: string; /** `left`: given up without a test. */ state: 'open' | 'shown' | 'no' | 'left'; note: string; leadId: number | null }
 
 export const ideasOf = (e: Engine) => e.store.kvGet<Idea[]>('ideas', []);
 export const openIdeas = (e: Engine) => ideasOf(e).filter((i) => i.state === 'open');
@@ -60,11 +60,12 @@ export function registerIdeas(e: Engine) {
   e.define({
     name: 'ideas.settle', tool: 'agent', effect: 'draft',
     schema: z.object({
-      ids: z.array(z.number().int()).min(1).max(50), shown: z.boolean().describe('True when a test showed the problem.'), note: z.string().trim().min(3).max(600).describe('What the test showed, in a sentence.'),
+      ids: z.array(z.number().int()).min(1).max(50), shown: z.boolean().default(false).describe('True when a test showed the problem.'), untested: z.boolean().default(false).describe('True when you give it up without a test, with why in the note. It is reported as not tested, never as fine.'), note: z.string().trim().min(3).max(600).describe('What the test showed, in a sentence.'),
       requestIds: z.array(z.number().int()).max(50).default([]).describe('The requests that show it. Needed for a problem in the running app: they become its evidence on the map.'),
     }),
     description: 'Say how the test of a suspicion came out. With requests, a shown problem is put on the map as a claim with its evidence. It is not a confirmed finding: only proof makes one.',
     run: (e, p, actor) => {
+      if (p.shown && p.untested) throw new Error('It is either shown or not tested.');
       const all = ideasOf(e), mine = all.filter((i) => p.ids.includes(i.id));
       const gone = p.ids.filter((id) => !mine.some((i) => i.id === id));
       if (gone.length) throw new Error(`There is no idea ${gone.join(', ')}.`);
@@ -79,7 +80,7 @@ export function registerIdeas(e: Engine) {
         e.store.saveLead(lead);
         leadId = lead.id;
       }
-      e.store.kvSet('ideas', all.map((i) => (p.ids.includes(i.id) ? { ...i, state: p.shown ? 'shown' : 'no', note: p.note, leadId } : i)));
+      e.store.kvSet('ideas', all.map((i) => (p.ids.includes(i.id) ? { ...i, state: p.shown ? 'shown' : p.untested ? 'left' : 'no', note: p.note, leadId } : i)));
       e.changed('leads');
       return { result: { leadId, open: openIdeas(e).length }, detail: `${p.ids.length} settled` };
     },

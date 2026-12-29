@@ -101,7 +101,7 @@ function suspectedOf(e: Engine): string[] {
   const line = (i: (typeof all)[number]) => `- ${clean(i.text)}${i.where ? ` (${clean(i.where)})` : ''}${i.note ? `: ${clean(i.note)}` : i.test ? `. Not tested. It could be shown with: ${clean(i.test)}` : ''}`;
   const part = (title: string, list: typeof all) => (list.length ? [title, '', ...list.map(line), ''] : []);
   return ['## What was suspected', '', 'Written by the agent while it read. Delicti did not check these words.', '',
-    ...part('Shown by a test, says the agent:', all.filter((i) => i.state === 'shown' && !i.leadId)), ...part('Not tested:', all.filter((i) => i.state === 'open')), ...part('Tested, and not so:', all.filter((i) => i.state === 'no'))];
+    ...part('Shown by a test, says the agent:', all.filter((i) => i.state === 'shown' && !i.leadId)), ...part('Not tested:', all.filter((i) => i.state === 'open' || i.state === 'left')), ...part('Tested, and not so:', all.filter((i) => i.state === 'no'))];
 }
 
 /** What was seen but not proved. Left out, a report would hide it; mixed in, it would pass for proof. */

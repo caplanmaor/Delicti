@@ -52,6 +52,12 @@ describe('scripts that send through Delicti', () => {
     expect(Object.keys(seen[1].headers).filter((h) => /delicti|proxy/.test(h))).toEqual([]);
     expect(e.store.listTabs()).toEqual([]);
   });
+  it('may put a hidden secret into an address, where programs encode it', async () => {
+    const login = await through(at('/login')), hidden = /\{\{secret:\w+\}\}/.exec(String(login.headers['set-cookie']))![0];
+    await through(at(`/join/${encodeURIComponent(hidden)}?t=${encodeURIComponent(hidden).replace('%3A', ':')}`));
+    expect(seen[1].url).toBe(`/join/${SESSION}?t=${SESSION}`);
+    expect(e.redactor.redactText('Cookie: remember=true; a=b')).toContain('remember=true');
+  });
   it('send as a test user, for a lead, with any body', async () => {
     const login = await through(at('/login'));
     await call('access_adoptSession', { name: 'bob', requestId: Number(login.headers['x-delicti-request']) });
@@ -116,6 +122,9 @@ describe('suspicions', () => {
     expect((await call('ideas_list')).result.ideas).toEqual([]);
     const md = (await call('findings_report')).result.markdown;
     expect(md).toMatch(/Not confirmed[\s\S]*Notes of others[\s\S]*Tested, and not so:[\s\S]*Slow pattern: takes 3 ms/);
+    await call('ideas_add', { ideas: [{ text: 'Mail flood' }] });
+    await call('ideas_settle', { ids: [3], untested: true, note: 'no mail server here' });
+    expect((await call('findings_report')).result.markdown).toMatch(/Not tested:\s+- Mail flood: no mail server here/);
     expect((await call('ideas_settle', { ids: [9], shown: false, note: 'nothing' })).status).toBe('error');
   });
 });
@@ -129,7 +138,7 @@ describe('an app that falls over', () => {
   /** Needs Docker: DELICTI_DOCKER=1 */
   it.skipIf(!process.env.DELICTI_DOCKER)('is started again, and the request is kept with the end of the log', async () => {
     const name = `delicti-test-${process.pid}`, free = await new Promise<number>((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => r(p)); }); });
-    const code = 'import http.server,os,signal\nclass H(http.server.BaseHTTPRequestHandler):\n def do_GET(s):\n  if "die" in s.path: print("Fatal signal 11",flush=True); os._exit(139)\n  s.send_response(200); s.end_headers(); s.wfile.write(b"ok")\nhttp.server.ThreadingHTTPServer(("",80),H).serve_forever()';
+    const code = 'import http.server,os,signal\nclass H(http.server.BaseHTTPRequestHandler):\n def do_POST(s): s.do_GET()\n def do_GET(s):\n  if s.path=="/late": __import__("threading").Timer(1,lambda:os._exit(139)).start()\n  if "die" in s.path: print("Fatal signal 11",flush=True); os._exit(139)\n  s.send_response(200); s.end_headers(); s.wfile.write(b"ok")\nhttp.server.ThreadingHTTPServer(("",80),H).serve_forever()';
     execFileSync('docker', ['run', '-d', '--name', name, '-p', `127.0.0.1:${free}:80`, 'delicti-native:1', 'python3', '-c', code]);
     try {
       await expect(boxAt(name, 1)).rejects.toThrow(/does not serve port 1/);
@@ -144,6 +153,11 @@ describe('an app that falls over', () => {
       expect((await through(url('/'))).status).toBe(200);
       expect((await through(url('/die?x=1'))).body.toString()).toMatch(/2 times now/);
       expect(e.store.listFindings()).toMatchObject([{ kind: 'stopped', status: 'needs_review', evidence: { times: 2, exitCode: 139 } }]);
+      // Work left behind by an upload is not blamed on whoever asks next.
+      expect((await through(url('/late'), { method: 'POST' })).status).toBe(200);
+      await new Promise((r) => setTimeout(r, 1500));
+      expect((await through(url('/'))).body.toString()).toMatch(/POST \/late\) came just before/);
+      expect(e.store.listFindings().map((f) => f.title)).toContain('The app stops: soon after POST /late');
       // Stopped by hand, it stays stopped.
       execFileSync('docker', ['stop', '-t', '1', name]);
       expect((await through(url('/'))).headers['x-delicti']).not.toBe('app-stopped');

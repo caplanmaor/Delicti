@@ -437,25 +437,30 @@ export class Engine extends EventEmitter {
       const s = await startAgain(box, since).catch(() => null);
       if (!s || store !== this.store) return null;
       // Everything that was under way when it fell over. One of them did it.
-      const silent = store.listRequests({ limit: 60 }).filter((r) => r.status === null && r.id >= id - 50 && r.ts >= since - 60_000 && !store.listFindings().some((f) => f.kind === 'stopped' && f.requestIds.includes(r.id)));
-      const ids = silent.length ? silent.map((r) => r.id).sort((a, b) => a - b).slice(0, 20) : [id], first = store.getRequest(ids[0])!, key = ids.length === 1 ? tryOf(first.method, first.path) : '';
+      const silent = store.listRequests({ limit: 60 }).filter((r) => r.status === null && r.id >= id - 50 && r.ts >= since - 60_000 && !store.listFindings().some((f) => f.kind === 'stopped' && [...f.requestIds, ...((f.evidence as { again?: number[] }).again ?? [])].includes(r.id)));
+      const cut = silent.length ? silent.map((r) => r.id).sort((a, b) => a - b).slice(0, 20) : [id], first = store.getRequest(cut[0])!;
+      // A request that was answered before is seldom what did it. More likely an earlier one left work behind, such as an upload.
+      const recent = store.listRequests({ limit: 400 }), asked = tryOf(first.method, first.path);
+      const innocent = cut.every((n) => { const r = recent.find((x) => x.id === n); return !!r && ['GET', 'HEAD'].includes(r.method) && recent.some((x) => x.id < n && x.status !== null && tryOf(x.method, x.path) === tryOf(r.method, r.path)); });
+      const left = innocent ? recent.filter((r) => r.status !== null && r.id < cut[0] && r.ts > since - 60_000 && !['GET', 'HEAD', 'OPTIONS'].includes(r.method)).sort((a, b) => b.id - a.id)[0] : undefined;
+      const ids = left ? [left.id, ...cut] : cut, key = left ? `soon after ${tryOf(left.method, left.path)}` : cut.length === 1 ? asked : '';
       const lines = telling(s.log), after = s.back ? 'It was started again and answers.' : 'It was started again and does not answer: what it stored may stop it at every start, which is worse than one stop.';
       const old = key ? store.listFindings().find((f) => f.kind === 'stopped' && (f.evidence as { key?: string }).key === key) : undefined;
       if (old) {
-        const x = old.evidence as { times?: number };
-        store.setFindingEvidence(old.id, { ...x, times: (x.times ?? 1) + 1 });
+        const x = old.evidence as { times?: number; again?: number[] };
+        store.setFindingEvidence(old.id, { ...x, times: (x.times ?? 1) + 1, again: [...(x.again ?? []), ...ids].slice(-200) });
         this.changed('findings');
         return `The app stopped again (${exitText(s.exitCode)}), as in finding ${old.id}: ${(x.times ?? 1) + 1} times now. ${after}`;
       }
       const findingId = store.addFinding({
         author: actorLabel(actor), kind: 'stopped', status: 'needs_review', leadId: null, requestIds: ids,
         title: `The app stops: ${key || `one of ${ids.length} requests sent together`}`.slice(0, 200),
-        proof: `The app's container ended with ${exitText(s.exitCode)} while ${ids.length === 1 ? `request ${ids[0]} was` : `requests ${ids.join(', ')} were`} waiting for an answer. ${after}`,
+        proof: `The app's container ended with ${exitText(s.exitCode)} while ${cut.length === 1 ? `request ${cut[0]} was` : `requests ${cut.join(', ')} were`} waiting for an answer. ${left ? `That request was answered before, so request ${left.id}, the last change before it, is the likelier cause. ` : ''}${after}`,
         evidence: { key, exitCode: s.exitCode, log: lines.join('\n'), back: s.back },
       });
       this.placeFinding(findingId, ids, null, actor);
       this.changed('findings');
-      return `The app stopped (${exitText(s.exitCode)}). ${after} Kept as finding ${findingId}, which needs review. ${ids.length > 1 ? `Requests ${ids.join(', ')} were under way: send them one at a time to see which did it. ` : 'Send it once more to see whether it does so every time. '}Its log ended with:\n${lines.slice(-6).map((l) => `  ${l.slice(0, 200)}`).join('\n')}`;
+      return `The app stopped (${exitText(s.exitCode)}). ${after} Kept as finding ${findingId}, which needs review. ${left ? `Request ${left.id} (${left.method} ${left.path.slice(0, 80)}) came just before and is the likelier cause: send it alone, wait, and see. ` : ids.length > 1 ? `Requests ${ids.join(', ')} were under way: send them one at a time to see which did it. ` : 'Send it once more to see whether it does so every time. '}Its log ended with:\n${lines.slice(-6).map((l) => `  ${l.slice(0, 200)}`).join('\n')}`;
     })().finally(() => { this.waking = null; });
     return this.waking;
   }

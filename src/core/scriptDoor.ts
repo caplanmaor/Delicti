@@ -56,7 +56,7 @@ export class ScriptDoor {
       target: { scheme: 'http', host: u.hostname, port: Number(u.port) || 80 }, raw: `${lines.join('\r\n')}\r\n\r\n${text ? body.toString('utf8') : ''}`,
       ...(text ? {} : { bodyBase64: body.toString('base64') }), ...(one('x-delicti-as') ? { as: one('x-delicti-as') } : {}), ...(wait > 0 ? { timeoutMs: Math.min(300_000, Math.round(wait * 1000)) } : {}),
       reason: one('x-delicti-reason') ?? 'Sent by a script', ...(lead > 0 ? { leadId: lead } : {}),
-    }) as { status: string; message?: string; approvalId?: number; result?: { id: number; status: number | null; head: string; text: string | null; base64: string | null; error: string | null; stopped: string | null } };
+    }) as { status: string; message?: string; approvalId?: number; result?: { id: number; status: number | null; head: string; text: string | null; base64: string | null; error: string | null; stopped: string | null; hidden: boolean } };
     if (out.status !== 'ok' || !out.result) return this.refuse(res, 403, `${out.message ?? out.status}${out.approvalId ? ` A person can allow it: approve request ${out.approvalId}. Send this one with the send command and --approval.` : ''}`);
     const r = out.result;
     res.setHeader('x-delicti-request', String(r.id));
@@ -68,6 +68,7 @@ export class ScriptDoor {
       if (i < 1 || /^(connection|keep-alive|transfer-encoding|content-encoding|content-length|trailer|upgrade)$/i.test(name)) continue;
       try { if (/^set-cookie$/i.test(name)) res.appendHeader(name, value); else res.setHeader(name, value); } catch { /* A header Node will not write is left out. */ }
     }
+    if (r.hidden) res.setHeader('x-delicti-hidden', 'secrets in this data were replaced, so a program may not open it');
     res.setHeader('content-length', data.length);
     res.writeHead(r.status);
     res.end(req.method === 'HEAD' ? undefined : data);

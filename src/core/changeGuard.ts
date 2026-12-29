@@ -175,6 +175,10 @@ export class ChangeGuard {
           // An invitation is accepted with its token, not its id. Only the token in the reply that created it counts.
           else if (typeof v === 'string' && v.length >= 16 && BY_TOKEN.test(kind) && /^(token|code)$/i.test(k)) ids.push(v);
         }
+        // `POST /entities/1/attachments` may answer with the entity and its list. The one record in it that no reply had before is the new one.
+        const list = Object.entries(o ?? {}).find(([k, v]) => kindOf(k) === kind && Array.isArray(v))?.[1] as unknown[] | undefined;
+        const added = (list ?? []).map((r) => String((r as { id?: unknown } | null)?.id ?? '')).filter((id) => LONG_ID.test(id) && !this.store().listRequests({ host: host.host, limit: 2000 }).slice(1).some((s) => s.port === host.port && !!this.store().getRequest(s.id)?.respBody.includes(id)));
+        if (added.length === 1) ids.push(added[0]);
       } catch { /* not JSON */ }
     }
     // An id the request named, or that was already read, was there before.

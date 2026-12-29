@@ -154,7 +154,7 @@ export function registerAgentTools(e: Engine) {
       const body = readable(response.body), text = looksText(body, header(response.headers, 'content-type'));
       // A secret inside data that is not text is hidden as well. Data without one stays byte for byte what it is.
       const plain = text ? '' : body.toString('latin1'), safe = plain && actor.kind === 'agent' ? e.redactor.redactText(plain) : plain;
-      return { result: { id, status: response.status, head: headText('HTTP/1.1', response.headers), text: text ? body.toString('utf8') : null, base64: text ? null : Buffer.from(safe, 'latin1').toString('base64'), error: response.error, stopped: stopped ?? null }, detail: `request ${id}: ${response.status ?? response.error}` };
+      return { result: { id, status: response.status, head: headText('HTTP/1.1', response.headers), text: text ? body.toString('utf8') : null, base64: text ? null : Buffer.from(safe, 'latin1').toString('base64'), error: response.error, stopped: stopped ?? null, hidden: safe !== plain }, detail: `request ${id}: ${response.status ?? response.error}` };
     },
   });
 
