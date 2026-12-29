@@ -1,3 +1,4 @@
+import { maybeKnown } from './recon.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Engine } from './engine.js';
@@ -128,7 +129,7 @@ function saidOf(e: Engine, f: Finding): string[] {
   return [
     ...(x.sameCause?.length ? ['### Other crashes with the same cause', '', 'Grouped by the agent.', '', ...x.sameCause.map((s) => `- ${clean(s.title)} (crash ${s.crashId}): ${clean(s.why).replace(/\.?$/, ".")} ${s.checked}`), ''] : []),
     ...(f.agentOpinion ? ['### The agent\'s explanation', '', 'Written by the agent. Delicti did not check it.', '', clean(f.agentOpinion.replace(/^agent:[^:]*: /, '')), ''] : []),
-    ...(f.kind === 'crash' ? [`Already known: ${known ? `${{ public: 'yes', 'not-found': 'nothing found', unchecked: 'not checked' }[known.state]}. ${clean(known.where)}` : 'not checked.'}`, ''] : []),
+    ...(f.kind === 'crash' ? [`Already known: ${known ? `${{ public: 'yes', 'not-found': 'nothing found', unchecked: 'not checked' }[known.state]}. ${clean(known.where)}` : 'not checked.'}`, '', ...(!known && maybeKnown(e, f).length ? [`Reports that name the same code: ${maybeKnown(e, f).slice(0, 4).map((k) => clean(`${k.ref} (${k.state}): ${k.title}`)).join('; ')}`, ''] : [])] : []),
   ];
 }
 

@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -20,6 +21,28 @@ export const isGithubUrl = (url: string) => /^https:\/\/github\.com\/[A-Za-z0-9]
 export function sourceName(from: string): string {
   const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(\.git)?\/?$/.exec(from.trim());
   return (m ? `${m[1]}-${m[2]}` : path.basename(path.resolve(from))).replace(/[^\w.-]/g, '_').slice(0, 60) || 'source';
+}
+
+/**
+ * Copies a public GitHub repository into Delicti's own folder, with its history: past fixes say where to look. Nothing in it is built or run.
+ * No submodules, no symlinks, and no prompt for credentials: a private repository fails instead of asking.
+ */
+export async function cloneSource(url: string, dataDir: string): Promise<{ path: string; origin: string; fresh: boolean }> {
+  const origin = url.trim().replace(/\/$/, '');
+  if (!isGithubUrl(origin)) throw new Error('Give a link of the form https://github.com/owner/repository.');
+  const dest = path.join(dataDir, 'sources', sourceName(origin));
+  if (fs.existsSync(path.join(dest, '.git'))) return { path: dest, origin, fresh: false };
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  // Under another name until it is whole, so that a copy that was cut off is never taken for the code.
+  const part = fs.mkdtempSync(`${dest}.part-`);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      execFile('git', ['-c', 'core.symlinks=false', '-c', 'core.longpaths=true', 'clone', '--quiet', '--', origin, part], { timeout: 900_000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+        (err, _out, stderr) => (err ? reject(new Error((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'Git is not installed, so the repository cannot be copied. Install Git, or download the code and add the folder.' : (stderr.trim().split('\n').pop() || err.message))) : resolve()));
+    });
+    fs.renameSync(part, dest);
+  } catch (err) { fs.rmSync(part, { recursive: true, force: true }); throw err; }
+  return { path: dest, origin, fresh: true };
 }
 
 /** Resolves a path inside a root, following links, and refuses anything that ends up outside it. */

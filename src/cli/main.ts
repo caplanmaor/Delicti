@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { INSTRUCTIONS } from '../core/mcp.js';
+import { cloneSource, isGithubUrl } from '../core/source.js';
 import { lines, RESEARCH_GUIDE } from '../core/native/research.js';
 import { plain, recipeText } from '../core/native/recipe.js';
 import type { ActionResult } from '../core/types.js';
@@ -21,8 +22,8 @@ const HELP = `Delicti: test a web app for security problems from the terminal.
 Start and stop
   start <address>        begin a test, or go on with an earlier one. This computer needs a port: http://localhost:3000
       --new              a new project instead of the earlier one      --name <text>
-      --source <folder>  source code of the target, for you to read    --depth quick|thorough
-  start --source <folder>           C or C++ code only, with nothing to send requests to
+      --source <folder or GitHub link>  the target's source code       --depth quick|thorough
+  start --source <folder or link>   C or C++ code only, with nothing to send requests to
   status                 what is open, what was found and what is left
   stop                   close the test. Everything is kept
   scope add|remove <address>
@@ -58,6 +59,12 @@ C and C++ code (needs Docker)
   same <finding> <other findings> --why <text>      crashes with one cause become one finding
       --fixed <program>  check that a fix stops them all    --crash <id>  a crash that has no finding
 
+Before you read the code
+  recon                  what is already known: past fixes, open reports, advisories, fixes in other branches
+      recon <ref>        one of them in full, such as recon "#199". A fix comes with its change
+      --find <text>      everything that names a function or a word      --again   gather anew
+      --offline          look nothing up online, from now on
+
 Everything else
   guide                  how to test with Delicti. Agents: read this first
       guide ai           the part on AI assistants and WebSockets
@@ -73,6 +80,7 @@ For a person, in a terminal of their own
   approve request <id>   let one waiting request through      approve requests <number>   raise the request limit
   approve crash <finding id>        confirm a reproduced crash after checking it      --severity <level>  --reject <why>
   approve split <crash id>          take a crash out of a finding it was grouped under
+  approve lookups        look things up online again after recon --offline
   approve change-others  let agents change records they did not create
 
 Exit codes: 0 done, 1 failed, 2 wrong use, 3 a person has to act, 4 findings (run only).
@@ -295,6 +303,10 @@ async function approve(args: string[]) {
     await confirm(`Agents may send up to ${n} requests in this test, counting those already sent.`, String(n));
     await c.control('limit', { maxRequests: n });
     say('The limit is changed.');
+  } else if (what === 'lookups') {
+    await confirm('Delicti may ask GitHub and OSV about this project by its public name. No code is sent.', 'yes');
+    await c.control('lookups', {});
+    say('Allowed for this project.');
   } else if (what === 'change-others') {
     await confirm('Agents may change and delete records in the target that they did not create. Only do this on a system whose data does not matter.', 'change-others');
     await c.control('changeOthers', { on: true });
@@ -372,21 +384,51 @@ async function addArea(title: string | undefined, args: { at?: string; reach?: s
 }
 const AREA = { at: { type: 'string' }, reach: { type: 'string' }, priority: { type: 'string' }, note: { type: 'string' }, source: { type: 'string' } } as const;
 
+const itemLine = (i: any) => `  ${i.ref.padEnd(16)} ${i.date}  ${i.state}: ${i.title}${i.places.length ? `\n${' '.repeat(19)}${i.places.slice(0, 3).join(', ')}` : ''}`;
+async function recon(args: string[]) {
+  const { values: v, positionals: [ref] } = parse(args, { find: { type: 'string' }, again: { type: 'boolean' }, offline: { type: 'boolean' }, source: { type: 'string' } });
+  if (v.offline) { await c.control('offline', {}); say('Nothing is looked up online for this project from now on.'); }
+  const of = v.source ? { source: v.source } : {};
+  if (ref || v.find) {
+    const r = need(await c.call('recon_show', { ...of, ...(ref ? { ref } : { text: v.find }) }));
+    if (r.matches) { say(r.matches.length ? r.matches.map(itemLine).join('\n') : `Nothing that was gathered names "${v.find}".`); return; }
+    say(`${r.ref}, ${r.kind}, ${r.date}, ${r.state}\n${r.title}${r.url ? `\n${r.url}` : ''}${r.places.length ? `\nIn the code: ${r.places.join(', ')}` : ''}${r.text ? `\n\n${r.text}` : ''}${r.change ? `\n\n${r.change}` : ''}\n\n(${r.about})`);
+    return;
+  }
+  let r = v.again || v.offline ? null : await c.call('recon_show', of).then((x) => (x.status === 'ok' ? (x.result as any) : null), () => null);
+  if (!r) { say('Reading the history and looking for known problems...'); r = need(await c.call('recon_run', { ...of, reason: 'What is already known about this project' })); }
+  say(`${r.project ?? r.source}${r.version ? `, version ${r.version}` : ''}. ${r.commits} commits read.${r.online === 'yes' ? ' Looked up on GitHub and OSV, by the public name of the project.' : ''}`);
+  for (const n of r.notes) say(`Note: ${n}`);
+  const f = r.found;
+  say(`Found: ${f.fixes} security or crash fixes in the history, ${f.fixesInOtherBranches} more only in other branches, ${plural(f.issues, 'issue')}, ${plural(f.pullRequests, 'pull request')}, ${f.advisories} advisories.`);
+  if (r.advisories.length) say(`\nAdvisories\n${r.advisories.map(itemLine).join('\n')}`);
+  if (r.stillOpen.length) say(`\nReported or fixed elsewhere, and maybe still in this version\n${r.stillOpen.map(itemLine).join('\n')}`);
+  if (r.lookHere.length) say(`\nWhere past trouble points, best first\n${r.lookHere.map((p: any, n: number) => `  ${String(n + 1).padStart(2)}. ${p.file}${p.fn ? `:${p.fn}` : ''}\n${p.why.map((w: string) => `        ${w}`).join('\n')}`).join('\n')}`);
+  say(`\nNext, one of these:\n  recon <ref>            read a fix or a report, then check the code: is the fix complete, and is the same mistake next to it?\n  recon --find <name>    everything known about one function${r.lookHere[0] ? `\n  area "<question>" --at ${r.lookHere[0].file}${r.lookHere[0].fn ? `:${r.lookHere[0].fn}` : ''}    (C and C++) make it an area to research` : ''}`);
+}
+
 const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> = {
   async start(args) {
     const { values: v, positionals: [target] } = parse(args, { new: { type: 'boolean' }, name: { type: 'string' }, source: { type: 'string' }, depth: { type: 'string' } });
     if (v.depth && !['quick', 'thorough'].includes(v.depth)) throw new UsageError('--depth is quick or thorough.');
-    if (v.source && !fs.existsSync(v.source)) throw new UsageError(`There is no folder ${v.source}.`);
     // Asked here as well, so that nothing is started for a target nobody allowed.
     if (target) new Approvals(home()).check(parseTarget(target));
+    let source = v.source && path.resolve(v.source), origin: string | undefined;
+    if (v.source && isGithubUrl(v.source)) {
+      say(`Getting the code of ${v.source.replace('https://github.com/', '')} with its history. This can take a few minutes for a large project.`);
+      const got = await cloneSource(v.source, home());
+      say(got.fresh ? `It is in ${got.path}\n` : `Using the copy from before, in ${got.path}\n`);
+      source = got.path; origin = got.origin;
+    } else if (v.source && !fs.existsSync(v.source)) throw new UsageError(`There is no folder ${v.source}.`);
     const was = !!(await c.running())?.active;
     await c.ensure();
-    try { await c.control('open', { target, fresh: v.new, name: v.name, source: v.source && path.resolve(v.source) }); } catch (err) { if (!was) await c.stop(); throw err; }
+    try { await c.control('open', { target, fresh: v.new, name: v.name, source, origin }); } catch (err) { if (!was) await c.stop(); throw err; }
     if (v.depth) await c.control('depth', { depth: v.depth });
     await status();
     if (!was) say(`\nNew to Delicti? Read: ${launcher()} guide${target ? '' : ' code'}`);
   },
   status,
+  recon,
   async stop() { say((await c.stop()) ? 'Stopped. Run start to go on later.' : 'No test was open.'); },
   async scope(args) {
     const { positionals: [op, target] } = parse(args, {});

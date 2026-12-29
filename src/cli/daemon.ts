@@ -42,7 +42,7 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
 
   const ops: Record<string, (p: any) => unknown> = {
     info,
-    async open(p: { target?: string; fresh?: boolean; name?: string; source?: string }) {
+    async open(p: { target?: string; fresh?: boolean; name?: string; source?: string; origin?: string }) {
       const t = p.target ? parseTarget(p.target) : null;
       if (t) approvals.check(t);
       const mine = active && t && engine.scope.include.some((r) => labelOf(r) === t.label);
@@ -63,7 +63,7 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
         }
       }
       if (p.name) projects.rename(projects.current.id, p.name);
-      if (p.source && !engine.store.kvGet<{ path: string }[]>('sources', []).some((s) => s.path === path.resolve(p.source!))) await tester('source.add', { path: path.resolve(p.source) });
+      if (p.source && !engine.store.kvGet<{ path: string }[]>('sources', []).some((s) => s.path === path.resolve(p.source!))) await tester('source.add', { path: path.resolve(p.source), ...(p.origin ? { origin: p.origin } : {}) });
       projects.note(targetOf()); nameProject();
       return info();
     },
@@ -83,9 +83,12 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
       projects.note(targetOf()); nameProject();
       return info();
     },
+    /** Looking less up needs nobody. Looking things up again is for a person. */
+    async offline() { await tester('recon.setOnline', { on: false }); return info(); },
     async depth(p: { depth: string }) { await tester('task.setDepth', { depth: p.depth }); return info(); },
     // The command asks the person to type before it sends any of these.
     async limit(p: { maxRequests: number }) { await tester('task.setLimits', { ...engine.task.limits!, maxRequests: p.maxRequests }); return engine.task; },
+    async lookups() { await tester('recon.setOnline', { on: true }); return info(); },
     async changeOthers(p: { on: boolean }) { await tester('task.setChangeOthers', { on: p.on }); return {}; },
     async splitCrash(p: { crashId: number }) { await tester('native.split', p); return {}; },
     async reviewCrash(p: { findingId: number; reject?: string; severity?: string }) { await tester('native.review', p.reject !== undefined ? { findingId: p.findingId, decision: 'reject', note: p.reject } : { findingId: p.findingId, decision: 'confirm', inputReachesIt: true, programIsCorrect: true, ...(p.severity ? { severity: p.severity } : {}) }); return {}; },

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { Engine } from '../engine.js';
+import { maybeKnown, reconOf } from '../recon.js';
 import { codeFiles, inside, type SourceRoot } from '../source.js';
 import type { CodeArea, NativeFuzz, Round } from '../store.js';
 import { actorLabel, BlockedError, type Actor, type Lead } from '../types.js';
@@ -10,6 +11,7 @@ import type { Reached } from './sandbox.js';
 /** How an agent does low-level research with Delicti. Tool names are the ones agents call. */
 export const RESEARCH_GUIDE = `Researching C and C++ code is a loop: read, run, write down what you learned, then go deeper or somewhere else. Delicti keeps every round, so nothing is tried twice by accident and a dead end can be opened again.
 
+0. Recon. Call recon_run first: it gathers past fixes, open reports, advisories and fixes that are only in other branches, and names the places they point to. For the best of them read the item with recon_show, then the code as it is now, and ask three things. Is the fix complete? Was the same mistake made in a function next to it? Can the fixed place be reached another way? Add an area for each that you cannot answer. An open report that already describes a crash is a known problem: do not spend a round finding it again, look for what it left out.
 1. Survey. Read before you build. Look for where outside input enters (network, files, arguments, callbacks) and follow it. Add an area with research_add for each place worth testing: parsers, lengths and counts taken from input, copies, index arithmetic, sizes that are multiplied, objects that are freed or reused, state that depends on message order. Give the file and function, and in \`reach\` say how outside input gets there. If you cannot say how, find out first. Name the files you read that hold nothing of interest with research_looked, with a reason. research_map shows the files nobody has looked at.
 2. Pick the most promising area and start a round with research_dig. A round is one question you can answer, such as "can the length byte at line 40 go past the buffer".
 3. Read the code for that question. Then write a test program that calls this area the way a real user of the library does, with the state it expects. Start from a real example of the input. Keep it narrow: one program for one area finds more than one for everything. Build with native_build, then run native_fuzz with the area as \`leadId\`. For one input you built by hand, use native_replay. Several runs can go on at once.
@@ -20,7 +22,7 @@ export const RESEARCH_GUIDE = `Researching C and C++ code is a loop: read, run, 
 
 When a crash reproduces, read the code at the crash. Say with findings_setOpinion how outside input reaches it, whether the test program broke a rule of the library, and what would fix it, and give the severity you would. Then look for the same mistake elsewhere and branch into it. You never confirm a crash: the tester does.
 A known crash stops the fuzzer from getting further. Correct it in a copy of the file under /src, build a program from the copy next to the normal one, and go on with that. When crashes have one cause, put them under one finding with native_sameCause, and name the program that holds the fix. A crash seen only in the copy still has to be replayed on the code as it is.
-Find out whether each finding is already known, before anybody spends time on reporting it: the changelog and history in the source, and for a public project its open and closed issues, pull requests and advisories. Search for the function name and the project, and never put private code in a search. Say what you found with \`known\` in findings_setOpinion, also when you could not check.
+Find out whether each finding is already known, before anybody spends time on reporting it. recon_show with \`text\` set to the function looks through everything that was gathered. Read what matches: the same function is not yet the same bug. When nothing matches, search the web for the function name and the project, and never put private code in a search. Say what you found with \`known\` in findings_setOpinion, also when you could not check.
 Do not report until every area was worked on or closed and every source file was looked at, or say plainly what is left.`;
 
 export interface AreaView extends CodeArea {
@@ -124,16 +126,18 @@ export function unfinishedResearch(e: Engine): { short: string[]; tell: string }
   const areas = areasOf(e);
   if (!areas.length) return null;
   const { left } = filesOf(e), idle = areas.filter((a) => a.state === 'not started'), going = areas.filter((a) => a.state === 'working' || a.state === 'fuzzing'), undecided = areas.filter((a) => a.state === 'open');
+  const bare = e.store.kvGet<SourceRoot[]>('sources', []).filter((s) => !reconOf(e, s.name));
   const crashed = e.store.listFindings().filter((f) => f.kind === 'crash'), unsaid = crashed.filter((f) => !(f.evidence as { agent?: { known?: unknown } }).agent?.known);
   const name = (a: AreaView) => `area ${a.id} (${a.title})`;
   const n = (list: unknown[], one: string) => `${list.length} ${one}${list.length === 1 ? '' : 's'}`;
-  const short = [idle.length ? `${n(idle, 'code area')} not started` : '', going.length ? `${n(going, 'round')} not ended` : '', undecided.length ? `${n(undecided, 'code area')} neither closed nor finished` : '', left.length ? `${n(left, 'source file')} not looked at` : '', unsaid.length ? `${n(unsaid, 'crash finding')} not checked against known bugs` : ''].filter(Boolean);
+  const short = [idle.length ? `${n(idle, 'code area')} not started` : '', going.length ? `${n(going, 'round')} not ended` : '', undecided.length ? `${n(undecided, 'code area')} neither closed nor finished` : '', left.length ? `${n(left, 'source file')} not looked at` : '', unsaid.length ? `${n(unsaid, 'crash finding')} not checked against known bugs` : '', bare.length ? 'past problems not looked up' : ''].filter(Boolean);
   if (!short.length) return null;
   return { short, tell: [
+    bare.length ? 'Gather what is already known about this project with recon_run.' : '',
     going.length ? `End the open round on ${going.map(name).join(', ')} with research_end.` : '',
     idle.length ? `Not started: ${idle.slice(0, 20).map(name).join(', ')}.` : '',
     undecided.length ? `Dig again with research_dig, or close with research_end: ${undecided.slice(0, 20).map(name).join(', ')}.` : '',
-    unsaid.length ? `Say with findings_setOpinion whether these are already known: finding ${unsaid.map((f) => f.id).join(', ')}.` : '',
+    unsaid.length ? `Say with findings_setOpinion whether these are already known: finding ${unsaid.map((f) => { const m = maybeKnown(e, f); return `${f.id}${m.length ? ` (compare with ${m.slice(0, 3).map((x) => `${x.ref}, ${x.state}: ${x.title.slice(0, 80)}`).join('; ')})` : ''}`; }).join(', ')}.` : '',
     left.length ? `Read these and add areas, or name them with research_looked: ${left.slice(0, 30).map((f) => f.file).join(', ')}${left.length > 30 ? ` and ${left.length - 30} more` : ''}.` : '',
   ].filter(Boolean).join(' ') };
 }

@@ -241,6 +241,9 @@ describe('building and replaying, with the container stood in for', () => {
     expect(unfinishedWork(e)).toBeNull();
     const id = (await call('research_add', { title: 'Name length', file: 'src\\tinymsg.c', function: 'read_name', reach: 'tinymsg_parse', priority: 'high' })).result.id;
     expect((await map()).areas).toMatchObject([{ id, file: 'src/tinymsg.c', state: 'not started' }]);
+    expect(unfinishedWork(e)!.short).toEqual(['1 code area not started', 'past problems not looked up']);
+    await e.dispatch(TESTER, 'recon.setOnline', { on: false });
+    await call('recon_run', {});
     expect(unfinishedWork(e)!.short).toEqual(['1 code area not started']);
     expect((await call('research_end', { id, learned: 'x', untried: 'x' })).status).toBe('blocked');
     await call('research_dig', { id, question: 'Is the length checked?' });
