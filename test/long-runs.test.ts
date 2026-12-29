@@ -26,6 +26,7 @@ const server = http.createServer((req, res) => {
       return void setTimeout(() => { inFlight--; const ok = body.includes('right'); send(ok ? 302 : 401, '', ok ? { location: '/', 'set-cookie': 'sid=abc' } : {}); }, 20);
     }
     if (req.url === '/busy') { hits++; return busy-- > 0 ? send(429, 'slow down', { 'retry-after': '1' }) : send(200, 'data of olive-marker'); }
+    if (req.url === '/register') return send(204, '');
     send(200, 'home');
   });
 });
@@ -189,6 +190,23 @@ describe('sign-in guard', () => {
     expect((await login('alice', 'right')).status).toBe('blocked');
     expect((await login('alice', 'right', TESTER)).status).toBe('ok');
     expect((await login('alice', 'right')).status).toBe('ok');
+  });
+  it('lets an agent lock an account it made itself, and no other', async () => {
+    const register = (path: string, user: string, password: string) => request(AGENT, `POST ${path}`, `name=Some+One&email=${user}&password=${password}`);
+    const wrong = async (user: string) => { for (const i of [1, 2]) await login(user, `wrong${i}`); return (await login(user, 'wrong3')).status; };
+    await register('/register', 'mine', 'right-1'); await login('mine', 'right-1');
+    expect(await wrong('mine')).toBe('ok');
+    // Registering says nothing about whose account it is when its password is not the one that works, or was never tried.
+    await register('/register', 'admin', 'guess');
+    expect(await wrong('admin')).toBe('blocked');
+    await register('/register', 'boss', 'guess'); await login('boss', 'right-other');
+    expect(await wrong('boss')).toBe('blocked');
+    // A page that answers 200 may say that the name is taken.
+    await register('/signup', 'old', 'right-1'); await login('old', 'right-1');
+    expect(await wrong('old')).toBe('blocked');
+    // An account that was signed in to and refused before is not new.
+    await login('known', 'wrong'); await register('/register', 'known', 'right-1'); await login('known', 'right-1');
+    expect(await wrong('known')).toBe('blocked');
   });
   it('sign-ins sent at the same time cannot slip past it', async () => {
     const out = await Promise.all([1, 2, 3, 4, 5].map((i) => login('alice', `wrong${i}`)));

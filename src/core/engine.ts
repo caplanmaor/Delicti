@@ -5,7 +5,7 @@ import { Redactor } from './redact.js';
 import { inScope, SAFE_METHODS } from './scope.js';
 import { parseRequest, urlOf } from './httpText.js';
 import { rateLimitWait, sendRaw, type RawResponse } from './rawSender.js';
-import { signInOf, signInResult, SignInGuard } from './signInGuard.js';
+import { isRegistering, signInOf, signInResult, SignInGuard } from './signInGuard.js';
 import { ChangeGuard } from './changeGuard.js';
 import { authHeadersOf } from './accessTester.js';
 import {
@@ -354,7 +354,10 @@ export class Engine extends EventEmitter {
       if (held) throw new BlockedError(held);
       const store = this.store;
       const out = await this.deliver(actor, req, parsed);
-      if (store === this.store) this.signIns.note(host, attempt, signInResult(parsed, attempt, out.response));
+      if (store === this.store) {
+        this.signIns.note(host, attempt, signInResult(parsed, attempt, out.response), Date.now(), isRegistering(parsed));
+        if (agent) this.signIns.noteMade(host, parsed, attempt, out.response.status);
+      }
       return out;
     };
     if (actor.kind !== 'agent') return go();
