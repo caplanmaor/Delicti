@@ -1,8 +1,9 @@
 name: Test on Apple silicon
 # Separate from test.yml so that a release does not wait for it: GitHub is often short of these Macs.
+# Not run for ordinary pushes to main, where a missing Mac would send an email each time.
 on:
   push:
-    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 permissions:

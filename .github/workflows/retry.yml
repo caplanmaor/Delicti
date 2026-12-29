@@ -1,9 +1,10 @@
 name: Retry when no machine was free
 # GitHub gives up on a job after about 15 minutes without a free machine, which happens with Macs.
-# This starts such a job again. A run in which anything really failed is left alone.
+# This starts a release again when that happens. A run in which anything really failed is left alone.
+# Only releases: every failed attempt sends an email.
 on:
   workflow_run:
-    workflows: [Test, Test on Apple silicon, Release]
+    workflows: [Release]
     types: [completed]
 permissions:
   actions: write

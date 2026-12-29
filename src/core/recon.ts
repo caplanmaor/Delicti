@@ -114,7 +114,8 @@ const cut = (s: unknown, n: number) => String(s ?? '').replace(/\r/g, '').slice(
 async function local(root: SourceRoot, notes: string[]): Promise<{ head: string; commits: number; version: string | null; items: ReconItem[]; origin: string | null }> {
   const head = (await git(root, ['rev-parse', 'HEAD'])).trim();
   // A folder inside somebody's larger repository has that one's history, not its own.
-  if (path.resolve((await git(root, ['rev-parse', '--show-toplevel'])).trim()).toLowerCase() !== path.resolve(fs.realpathSync(root.path)).toLowerCase()) throw new Error('it is only a part of another git repository');
+  // Git is asked where in the repository this is: comparing paths goes wrong with short Windows names (RUNNER~1).
+  if ((await git(root, ['rev-parse', '--is-inside-work-tree', '--show-prefix'])).trim() !== 'true') throw new Error('it is only a part of another git repository');
   if ((await git(root, ['rev-parse', '--is-shallow-repository'])).trim() === 'true') notes.push('This copy has only the latest commits, so most past fixes are missing. Fetch the rest with: git fetch --unshallow');
   const origin = (await git(root, ['config', '--get', 'remote.origin.url']).catch(() => '')).trim() || null;
   const list = async (range: string[]) => (await git(root, ['log', '--no-merges', '--format=%H%x1f%as%x1f%s%x1f%b%x1e', '-n', '30000', ...range])).split('\x1e').map((r) => r.trim().split('\x1f')).filter((r) => r.length >= 3).map(([hash, date, title, body = '']) => ({ hash, date, title, body }));
