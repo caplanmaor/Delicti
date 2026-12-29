@@ -243,7 +243,14 @@ describe('researching code from the terminal', () => {
     const home = fresh(), lib = path.resolve('scripts/practice-lib');
     const ok = async (...a: string[]) => { const r = await cli(home, a); expect([a[0], r.code, r.out]).toEqual([a[0], 0, r.out]); return r.out; };
     expect(await ok('start', '--source', lib)).toContain('guide code');
-    expect(await ok('guide', 'code')).toContain('research_end');
+    expect(await ok('guide', 'code')).toContain('cheapest test');
+    expect(await ok('guide', 'code', 'more')).toContain('research_end');
+    fs.writeFileSync(path.join(home, 'ideas.txt'), '# read\n- Name length | src/tinymsg.c:13 | a name of 300 bytes | twice\n2. Note length\n');
+    expect(await ok('suspect', `@${path.join(home, 'ideas.txt')}`)).toContain('Written down: 1 to 2. 2 suspicions to test.');
+    expect(await ok('suspects')).toMatch(/1  Name length  \[src\/tinymsg.c:13\]\n\s+test: a name of 300 bytes \| twice\n\s+2  Note length/);
+    expect((await cli(home, ['settle', '1', 'x'])).code).toBe(2);
+    expect(await ok('settle', '1,2', 'Checked before the copy', '--no')).toContain('0 suspicions to test');
+    expect(await ok('via')).toMatch(/http:\/\/delicti:\w+@127\.0\.0\.1:\d+/);
     expect(await ok('area', 'Names', '--at', 'src/tinymsg.c:read_name', '--priority', 'high')).toContain('Area 1');
     await ok('dig', '1', 'Is the length checked?');
     expect((await cli(home, ['end', '1', '--learned', 'x'])).code).toBe(2);

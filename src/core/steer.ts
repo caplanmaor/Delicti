@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Engine } from './engine.js';
 import { coverageOf, CHECKS } from './coverage.js';
 import { graphOf } from './leads.js';
+import { ideasOf, timeOf } from './ideas.js';
 import { gradeRun } from './native/workshop.js';
 import { areasOf, filesOf } from './native/research.js';
 import { maybeKnown, placesOf, reconOf } from './recon.js';
@@ -62,17 +63,22 @@ export function movesOf(e: Engine): Move[] {
   const out: Move[] = [], add = (what: string, why: string, how: string, cli: string) => { if (out.length < 12) out.push({ what: short(what, 160), why: short(why, 260), how, cli }); };
   const sources = e.store.kvGet<SourceRoot[]>('sources', []), findings = e.store.listFindings(), notes = notesOf(e), areas = areasOf(e), web = e.scope.include.length > 0;
   const later: (() => void)[] = [];
+  // Wide first: what was suspected is tested before any one thing is worked out in full. Runs that did it the other way round missed most of what was there.
+  const ideas = ideasOf(e), untested = ideas.filter((i) => i.state === 'open'), time = timeOf(e), early = untested.length > 0 || (ideas.length > 0 && !!time && time.used < time.of * 0.75);
+  if (untested.length) { const i = untested[0]; add(`Test suspicion ${i.id}: ${i.text}`, `${untested.length} not tested yet. A minute or two each, several in one script. ${i.test || 'Use the cheapest thing that would show it.'}`, `then ideas_settle ids=[${i.id}]`, `settle ${i.id} "<what the test showed>" --shown --requests <ids>, or --no`); }
   for (const s of sources) if (!reconOf(e, s.name)) add(`Look up what is already known about ${s.name}`, 'It takes seconds. Past fixes and open reports say where to look, and keep you from finding a known bug again.', 'recon_run', 'recon');
   // One of these at a time: three that differ only in a number are no choice.
   let alike: (() => void) | null = null;
   for (const f of findings.filter((x) => x.kind === 'crash').slice(0, 3)) {
     const known = (f.evidence as { agent?: { known?: unknown } }).agent?.known;
+    if (early) break;
     if (!f.agentOpinion) add(`Explain finding ${f.id}: ${f.title}`, 'Nobody has said yet how outside input gets there and what would fix it. Until then it may be the test program that is wrong.', `findings_setOpinion id=${f.id}`, `opinion ${f.id} "<how it is reached, and the fix>" --severity <level>`);
     else if (!known) { const m = maybeKnown(e, f)[0]; add(`Find out whether finding ${f.id} is already known`, m ? `${m.ref} (${m.state}) names the same code: ${m.title}` : 'A known problem needs no new report.', `recon_show text="<function>", then findings_setOpinion with known`, m ? `recon "${m.ref}"` : `recon --find <function>`); }
     if (!alike && !areas.some((a) => a.parentId !== null && a.parentId === f.leadId)) later.push(alike = () => add(`Look for the mistake of finding ${f.id} in other places`, 'The same mistake is often made more than once, and code next to a bug is the likeliest place for the next.', `research_add with fromId=${f.leadId}`, `branch ${f.leadId} "<where else>" --at <file>:<function>`));
   }
-  for (const f of findings) if (!notes.some((n) => n.findingId === f.id)) { later.push(() => add(`Research similar cases of finding ${f.id} online`, `How others hit and fixed the same kind of problem shows what to try next: ${short(f.title, 80)}`, `notes_plan findingId=${f.id}`, `lookup finding ${f.id}`)); break; }
+  for (const f of findings) if (!early && !notes.some((n) => n.findingId === f.id)) { later.push(() => add(`Research similar cases of finding ${f.id} online`, `How others hit and fixed the same kind of problem shows what to try next: ${short(f.title, 80)}`, `notes_plan findingId=${f.id}`, `lookup finding ${f.id}`)); break; }
 
+  if (sources.length && !untested.length && (!ideas.length ? !areas.length && !findings.length && sources.some((s) => reconOf(e, s.name)) : early)) add(ideas.length ? 'Read what you have not read, and write down more suspicions' : 'Read the code and write down every suspicion', ideas.length ? `All ${ideas.length} are tested${time ? `, and ${Math.max(0, time.of - time.used)} of ${time.of} minutes are left` : ''}. Parts nobody read are where the rest is.` : 'Ten to forty, each with the cheapest test, before you test any. What is seen and not written down is lost.', 'ideas_add', 'suspect @<file>, one a line: what | where | cheapest test');
   const runs = e.store.listFuzz(200), busy = runs.filter((f) => f.status === 'running');
   for (const a of areas.filter((x) => x.state === 'working').slice(0, 3)) {
     const last = runs.find((f) => f.leadId === a.id);

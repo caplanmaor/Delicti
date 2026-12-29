@@ -5,7 +5,7 @@ export type Severity = (typeof SEVERITIES)[number];
 type Rated = Pick<Finding, 'kind' | 'evidence'>;
 
 /** Where a finding starts on the scale, by what was proved. The tester can change it. */
-const SUGGESTED: Record<string, Severity> = { idor: 'high', stored: 'high', exposure: 'high', reflection: 'medium', redirect: 'low', 'by-hand': 'medium', crash: 'medium', leak: 'high', callback: 'medium', 'prompt-leak': 'low' };
+const SUGGESTED: Record<string, Severity> = { idor: 'high', stopped: 'high', stored: 'high', exposure: 'high', reflection: 'medium', redirect: 'low', 'by-hand': 'medium', crash: 'medium', leak: 'high', callback: 'medium', 'prompt-leak': 'low' };
 
 /** How bad the memory error is by itself. How an attacker gets to it is not in the trace, so the agent may suggest something else. */
 function ofCrash(trace: string): Severity {

@@ -15,6 +15,7 @@ describe('what to go on with', () => {
     expect(movesOf(e)[0].cli).toBe('recon');
     await call('recon_run');
     expect(movesOf(e).map((m) => m.how)).toContain('research_guide');
+    expect(movesOf(e)[0].how).toBe('ideas_add');
     const a = (await call('research_add', { title: 'Name length', file: 'src/tinymsg.c', function: 'read_name' })).result.id;
     expect(movesOf(e)[0].cli).toBe(`dig ${a} "<question>"`);
     await call('research_dig', { id: a, question: 'q' });
@@ -23,6 +24,10 @@ describe('what to go on with', () => {
     const what = movesOf(e).map((m) => m.what).join('\n');
     expect(what).toMatch(/^Explain finding 1/); expect(what).toContain('in other places'); expect(what).toContain('Research similar cases of finding 1 online');
     expect(movesOf(e).length).toBeLessThanOrEqual(4);
+    // What was suspected is tested before one finding is worked out in full.
+    await call('ideas_add', { ideas: [{ text: 'Note length' }] });
+    expect(movesOf(e)[0].what).toContain('Note length');
+    expect(movesOf(e).map((m) => m.what).join()).not.toMatch(/Explain|online/);
   });
   it('offers something in a web test too', async () => {
     await e.dispatch(TESTER, 'scope.set', { include: [{ host: 'localhost', port: 3000, scheme: 'http' }], exclude: [] });

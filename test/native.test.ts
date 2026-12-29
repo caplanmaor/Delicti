@@ -146,10 +146,19 @@ describe('building and replaying, with the container stood in for', () => {
       run: async () => answers.length > 1 ? answers.shift()! : answers[0],
       fuzz: async (_i, _p, seeds) => { seeded.push(seeds.map(String)); return found; },
       hasImage: async () => true, removeImage: async () => {},
+      script: async (_i, script, files, seconds) => ({ exitCode: 0, output: `${script} ${files.map((f) => `${f.name}=${f.data}`).join()} ${seconds}`, ms: 5, timedOut: false, files: [{ name: 'bad.bin', data: Buffer.from('BAD') }] }),
     });
   });
   afterEach(() => e.close());
 
+  it('runs a script of the agent only in what was built, and makes no finding of it', async () => {
+    expect(await call('native_script', { script: 'echo hi' })).toMatchObject({ status: 'error', message: expect.stringMatching(/no working build/) });
+    await build();
+    const r = await call('native_script', { script: 'echo hi', files: [{ name: 'a.bin', base64: Buffer.from('A').toString('base64') }] });
+    expect(r.result).toMatchObject({ exitCode: 0, output: 'echo hi a.bin=A 60', files: [{ name: 'bad.bin', base64: Buffer.from('BAD').toString('base64') }] });
+    for (const name of ['../x', '.script', 'a b']) expect((await call('native_script', { script: 'x', files: [{ name, base64: '' }] })).status).toBe('error');
+    expect(e.store.listFindings()).toEqual([]);
+  });
   it('waits for the tester before the first build, and only then', async () => {
     const ask = await call('native_build', recipe);
     expect(ask).toMatchObject({ status: 'needs_approval' });
@@ -436,6 +445,12 @@ describe('building and replaying, with the container stood in for', () => {
 /** Needs Docker and a few minutes the first time: DELICTI_DOCKER=1 npx vitest run test/native.test.ts */
 describe.skipIf(!process.env.DELICTI_DOCKER)('for real, in Docker', () => {
   beforeEach(() => open(new DockerSandbox()));
+  it('runs scripts offline, hands back what they leave, and ends them in time', async () => {
+    const b = await build(); expect(b.status).toBe('ok');
+    const r = await call('native_script', { script: 'cat a.bin; id -u; echo made > /tmp/out/new.txt; curl -m 3 -s https://github.com || echo offline; touch /src/x || echo readonly; exit 3', files: [{ name: 'a.bin', base64: Buffer.from('hello ').toString('base64') }] });
+    expect(r.result).toMatchObject({ exitCode: 3, output: expect.stringMatching(/^hello 65534\noffline\nreadonly/), files: [{ name: 'new.txt', base64: Buffer.from('made\n').toString('base64') }] });
+    expect((await call('native_script', { script: 'sleep 30', seconds: 1 })).result).toMatchObject({ timedOut: true, exitCode: null });
+  }, 1_200_000);
   afterEach(async () => { for (const b of e.store.listBuilds()) if (b.image) await new DockerSandbox().removeImage(b.image); e.close(); });
 
   it('goes from the practice library to a reproduced crash', { timeout: 900_000 }, async () => {

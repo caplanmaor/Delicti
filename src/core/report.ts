@@ -12,13 +12,14 @@ import { areasOf, filesOf, lines } from './native/research.js';
 import type { AgentView, SameCause } from './native/actions.js';
 import { rate, SEVERITIES, severityOf, type Severity } from './severity.js';
 import { readable } from './zip.js';
+import { ideasOf } from './ideas.js';
 import { assembledReply, isStream, leakIn, loose, replyText } from './aiPack.js';
 
 export { SEVERITIES, severityOf, type Severity };
 interface Extra { agent?: AgentView; sameCause?: SameCause[];  severity?: Severity; notes?: string; retests?: Retest[]; owner?: string; other?: string; markersFound?: string[]; labels?: string[]; also?: string[] }
 export interface Retest { ts: number; result: 'still there' | 'fixed' | 'unclear'; why: string; requestIds: number[] }
 
-const KIND: Record<string, string> = { idor: 'Broken access control', stored: 'Stored input (stored XSS)', reflection: 'Reflected input (reflected XSS)', redirect: 'Open redirect', exposure: 'Sensitive data exposed', crash: 'Memory error', 'by-hand': 'Verified by the tester', leak: 'Data leak through an assistant (prompt injection)', callback: 'Target contacts a given address (server-side request forgery)', 'prompt-leak': 'Hidden instructions revealed' };
+const KIND: Record<string, string> = { stopped: 'The app can be stopped', idor: 'Broken access control', stored: 'Stored input (stored XSS)', reflection: 'Reflected input (reflected XSS)', redirect: 'Open redirect', exposure: 'Sensitive data exposed', crash: 'Memory error', 'by-hand': 'Verified by the tester', leak: 'Data leak through an assistant (prompt injection)', callback: 'Target contacts a given address (server-side request forgery)', 'prompt-leak': 'Hidden instructions revealed' };
 const extra = (f: Finding) => (f.evidence ?? {}) as Extra;
 const hostKey = (r: { host: string; port: number }) => `${r.host}:${r.port}`;
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -93,6 +94,16 @@ function researchedOf(e: Engine): string[] {
     '', files.left.length ? `${files.left.length} of ${files.total} source files were not looked at: ${files.left.slice(0, 40).map((f) => `\`${f.file.replace(/`/g, '')}\``).join(', ')}${files.left.length > 40 ? ` and ${files.left.length - 40} more` : ''}.` : `Every source file (${files.total}) was looked at, or set aside with a reason.`, ''];
 }
 
+/** What was suspected, and how each test came out. An open one is work that is left. */
+function suspectedOf(e: Engine): string[] {
+  const all = ideasOf(e), clean = (s: string) => e.redactor.redactText(s).replace(/\s+/g, ' ');
+  if (!all.length) return [];
+  const line = (i: (typeof all)[number]) => `- ${clean(i.text)}${i.where ? ` (${clean(i.where)})` : ''}${i.note ? `: ${clean(i.note)}` : i.test ? `. Not tested. It could be shown with: ${clean(i.test)}` : ''}`;
+  const part = (title: string, list: typeof all) => (list.length ? [title, '', ...list.map(line), ''] : []);
+  return ['## What was suspected', '', 'Written by the agent while it read. Delicti did not check these words.', '',
+    ...part('Shown by a test, says the agent:', all.filter((i) => i.state === 'shown' && !i.leadId)), ...part('Not tested:', all.filter((i) => i.state === 'open')), ...part('Tested, and not so:', all.filter((i) => i.state === 'no'))];
+}
+
 /** What was seen but not proved. Left out, a report would hide it; mixed in, it would pass for proof. */
 function unprovenOf(e: Engine): { count: number; lines: string[] } {
   const findings = e.store.listFindings();
@@ -150,7 +161,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
   const day = new Date().toISOString().slice(0, 10);
   const unproven = ids ? { count: 0, lines: [] } : unprovenOf(e);
   const out: string[] = [`# Security test report${e.project ? `: ${e.project.name}` : ''}`, '', `Date: ${day}  `, ...(scope === 'not set' && code.length ? [`Source code: ${code.map((x) => x.name).join(', ')}  `] : [`In scope: ${scope}  `]), `Findings: ${all.length}${ids ? '' : ' confirmed'}${unproven.count ? `, ${unproven.count} not confirmed` : ''}`, ''];
-  if (!all.length) return [...out, 'No confirmed findings.', '', ...unproven.lines, ...(ids ? [] : [...coveredOf(e), ...researchedOf(e), ...lookedUpOf(e)])].join('\n');
+  if (!all.length) return [...out, 'No confirmed findings.', '', ...unproven.lines, ...(ids ? [] : [...suspectedOf(e), ...coveredOf(e), ...researchedOf(e), ...lookedUpOf(e)])].join('\n');
   out.push('| # | Severity | Finding | How it was confirmed |', '|---|---|---|---|');
   for (const f of all) out.push(`| ${f.id} | ${cap(severityOf(f))} | ${f.title.replace(/\|/g, '\\|')} | ${f.status !== 'confirmed' ? 'Not confirmed' : f.kind === 'by-hand' || f.kind === 'crash' ? 'By the tester' : 'By a fixed proof rule'} |`);
   out.push('');
@@ -163,6 +174,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
     out.push(...saidOf(e, f));
     if (x.notes) out.push('### Notes', '', x.notes, '');
     if (f.kind === 'crash') out.push(...crashSteps(e, f));
+    if (f.kind === 'stopped') out.push('### The end of its log', '', ...fence(e.redactor.redactText((f.evidence as { log?: string }).log ?? '')));
     if (reqs.length) {
       out.push('### Steps to reproduce', '');
       reqs.forEach((r, i) => {
@@ -173,7 +185,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
     if (last) out.push(`Retested ${new Date(last.ts).toISOString().slice(0, 16).replace('T', ' ')} UTC: ${last.result}. ${last.why}`, '');
   }
   out.push(...unproven.lines);
-  if (!ids) out.push(...coveredOf(e), ...researchedOf(e), ...lookedUpOf(e));
+  if (!ids) out.push(...suspectedOf(e), ...coveredOf(e), ...researchedOf(e), ...lookedUpOf(e));
   out.push(...buildsOf(e, all));
   out.push('---', 'Sessions and other secrets are left out of the commands above. Made with Delicti.', '');
   return out.join('\n');
@@ -220,6 +232,7 @@ export function registerReportActions(e: Engine) {
       const x = extra(f);
       const recs = replayed(e, f);
       if (f.kind === 'crash') throw new BlockedError('A crash is checked again by building the fixed source and replaying the same input: native.build, then native.replay.');
+      if (f.kind === 'stopped') throw new BlockedError('Send its request again with the Request Sender. If the app stops again, that is counted on this finding.');
       if (f.kind === 'by-hand' || !recs.length) throw new BlockedError('This finding was confirmed by hand, so there is no rule to run again. Check it yourself.');
       if (recs.some((r) => r.status === 101)) throw new BlockedError('This finding was proved over a WebSocket, which a retest cannot send again. Repeat the exchange with websocket.exchange and prove it again.');
       const markers = x.markersFound ?? [];

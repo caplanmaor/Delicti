@@ -1,3 +1,4 @@
+import { openIdeas } from './ideas.js';
 import { unfinishedResearch } from './native/research.js';
 import type { Engine } from './engine.js';
 import type { Finding, RequestSummary } from './types.js';
@@ -258,6 +259,12 @@ const HOW: Record<Check, string> = {
  * and an outside agent sees it with the coverage and the report.
  */
 export function unfinishedWork(e: Engine): { short: string[]; tell: string } | null {
+  const open = openIdeas(e), rest = unfinishedChecks(e);
+  if (!open.length) return rest;
+  const n = `${open.length} suspicion${open.length === 1 ? '' : 's'} not tested`;
+  return { short: [n, ...(rest?.short ?? [])], tell: ` Written down and not tested: ${open.slice(0, 20).map((i) => `${i.id} (${i.text.slice(0, 80)})`).join(', ')}. Test each with the cheapest thing that shows it, and settle it with ideas_settle.${rest?.tell ?? ''}` };
+}
+function unfinishedChecks(e: Engine): { short: string[]; tell: string } | null {
   const code = unfinishedResearch(e);
   if (!e.scope.include.length) return code;
   const areas = new Set(e.store.listAreas().map((a) => a.leadId));

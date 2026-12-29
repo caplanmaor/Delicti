@@ -198,6 +198,32 @@ export function registerNative(e: Engine) {
   });
 
   e.define({
+    name: 'native.script', tool: 'native', effect: 'compute', hidden: noSource,
+    schema: z.object({
+      script: z.string().min(1).max(200_000).describe('A bash script. It starts in a folder with your files. Python 3, clang and what the build installed are there. /tmp is writable. What it leaves in /tmp/out is given back.'),
+      files: z.array(z.object({ name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,80}$/), base64: z.string().max(MAX_INPUT * 1.4) })).max(50).default([]),
+      buildId: z.number().int().optional().describe('Default: the latest build that worked.'), source: z.string().optional(),
+      seconds: z.number().int().min(1).max(300).default(60),
+    }),
+    asIs: ['script', 'files'],
+    description: 'Run a script of your own in a clean container that holds what a build made, with no network. The quickest way to try many inputs or many suspicions in one go: make the inputs in Python, run the programs on each, print what happened. It can also compile a small program against the built library. Nothing it prints becomes a finding: replay the input that crashed to record it.',
+    run: (en, p, actor, reason, ctx) => {
+      const build = p.buildId ? en.store.getBuild(p.buildId) : en.store.listBuilds().find((b) => b.status === 'ok' && b.image && (!p.source || b.source === p.source));
+      if (!build?.image || build.status !== 'ok') throw new Error(p.buildId ? `Build ${p.buildId} cannot be used. Build it again.` : 'There is no working build yet. Use native.build first.');
+      const image = build.image;
+      return en.compute(`script ${Date.now().toString(36)}`, (p.seconds + 15) / 60, async (signal, limits) => {
+        if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
+        const r = await sandbox().script(image, p.script, p.files.map((f) => ({ name: f.name, data: Buffer.from(f.base64, 'base64') })), p.seconds, limits, signal);
+        if (signal.aborted) throw new BlockedError('It was stopped.');
+        return () => {
+          const roundId = roundFor(en, actor, ctx.leadId, reason); if (roundId) en.store.countReplay(roundId);
+          return { result: { exitCode: r.exitCode, timedOut: r.timedOut, seconds: Number((r.ms / 1000).toFixed(1)), output: r.output.length > 30_000 ? `${r.output.slice(0, 15_000)}\n[...]\n${r.output.slice(-15_000)}` : r.output, files: r.files.map((f) => ({ name: f.name, base64: f.data.toString('base64') })) }, detail: r.timedOut ? `ended after ${p.seconds} seconds` : `exit code ${r.exitCode}` };
+        };
+      }).then((done) => done());
+    },
+  });
+
+  e.define({
     name: 'native.measure', tool: 'native', effect: 'compute', hidden: noSource,
     schema: z.object({
       program: name.describe('The name of a test program from the build.'), buildId: z.number().int().optional().describe('Default: the latest build that worked.'), source: z.string().optional(),

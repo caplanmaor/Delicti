@@ -20,6 +20,25 @@ An approval covers the exact scheme, host and port. `https://*.example.com` cove
 
 This stops accidents. It can't stop an agent that sets out to get around it, because an agent with a terminal can send requests without Delicti. If that matters, run the agent in a sandbox that can only reach the target.
 
+## Wide first, deep later
+
+An agent that goes deep on its first idea misses most of what it saw. So it writes down every suspicion while it reads, tests each with the cheapest thing that would show it, and only then digs.
+
+```sh
+delicti suspect @ideas.txt
+delicti suspects
+delicti settle 3,4 "Bob gets Alice's note" --shown --requests 12,15
+```
+
+- `ideas.txt` has one suspicion a line: `what may be wrong | file:line or address | cheapest test`. The report lists each with how it came out, also the ones nobody tested.
+- `settle` keeps what the agent says a test showed. It never confirms anything: for that a proof rule or you are needed.
+- `via` prints the address of a proxy for the agent's own scripts. Requests from Python or curl then have the same scope, limits and records as `send`. `X-Delicti-As: bob` sends one as a test user, without the script seeing the session.
+- `start http://localhost:3000 --container my-app` names the container the app runs in. When a request brings the app down, Delicti starts it again and keeps the request and the end of the log as a finding for you to review. It only does this for the container that serves the tested port, and only after a crash. If you stop it yourself, it stays stopped.
+- `start --minutes 50` says how much time there is, so that the agent is told to go on while some is left.
+- `script try.py` runs a script in a clean, offline copy of the C or C++ code that was built. It can try many inputs in one go.
+
+A new test of an app on your own computer allows 5000 requests, up to 50 a second. For other addresses it is 500 and 10.
+
 ## C and C++ code
 
 This part is new and needs Docker. It builds the code with memory-error checks, looks for inputs that crash it, and replays each crash until it can be trusted.

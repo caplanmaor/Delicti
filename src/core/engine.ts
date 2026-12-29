@@ -20,6 +20,8 @@ import { registerCompare } from './compare.js';
 import { registerPromises } from './promises.js';
 import { registerSteer } from './steer.js';
 import { registerRecon } from './recon.js';
+import { registerIdeas } from './ideas.js';
+import { exitText, startAgain, telling, tryOf, type AppBox } from './appBox.js';
 import { nativeLimitsOf, registerNative } from './native/actions.js';
 import type { NativeLimits, Sandbox } from './native/sandbox.js';
 
@@ -50,6 +52,9 @@ export interface SendRequest {
   target: Target; bytes: Buffer; source: Source; reason?: string | null; identity?: string | null; timeoutMs?: number; leadId?: number | null;
   exchange?: () => Promise<RawResponse>;
 }
+
+/** `stopped` is there when the tested app fell over on it. */
+export interface Sent { id: number; response: RawResponse; stopped?: string }
 
 export interface ProxyControl {
   status(): { running: boolean; port: number | null; caFingerprint: string | null; profilePorts: Record<string, number> };
@@ -85,6 +90,8 @@ export class Engine extends EventEmitter {
   private changes = new ChangeGuard(() => this.store, () => this.identities, (s) => this.redactor.redactText(s));
   /** Sign-ins to one account go out one at a time, so the guard sees each answer before the next is sent. */
   private signInQueue = new Map<string, Promise<unknown>>();
+  /** The tested app is being started again. Agent requests wait for it, and every request that got no answer shares what it found. */
+  private waking: Promise<string | null> | null = null;
   /** Bulk attacks in flight, so they can be stopped. */
   readonly running = new Map<number, { cancelled: boolean }>();
   /** The container work in flight. One at a time: each may use all the memory and processors it is allowed. */
@@ -104,6 +111,7 @@ export class Engine extends EventEmitter {
     registerSteer(this);
     registerCompare(this);
     registerPromises(this);
+    registerIdeas(this);
   }
 
   /** Closes the open project and opens another. Work in flight is stopped first; nothing carries over. */
@@ -328,7 +336,7 @@ export class Engine extends EventEmitter {
    * The only path from an action to a target. Agent sends are re-checked here for mode, take over, scope,
    * request count, rate, repeated failed sign-ins and changes to records that are not theirs, whatever the calling action already verified.
    */
-  async send(actor: Actor, req: SendRequest): Promise<{ id: number; response: RawResponse }> {
+  async send(actor: Actor, req: SendRequest): Promise<Sent> {
     const parsed = parseRequest(req.bytes);
     const attempt = signInOf(parsed);
     const agent = actor.kind === 'agent';
@@ -367,7 +375,7 @@ export class Engine extends EventEmitter {
    * Sends a request whose answer decides something. A rate-limited answer says nothing about access, so it waits
    * as long as the target asks and sends again, twice at most. Every send counts toward the limit.
    */
-  async sendPatiently(actor: Actor, req: SendRequest): Promise<{ id: number; response: RawResponse }> {
+  async sendPatiently(actor: Actor, req: SendRequest): Promise<Sent> {
     for (let tries = 0; ; tries++) {
       const store = this.store;
       const out = await this.send(actor, req);
@@ -390,11 +398,12 @@ export class Engine extends EventEmitter {
     return task;
   }
 
-  private async deliver(actor: Actor, req: SendRequest, parsed: ReturnType<typeof parseRequest>): Promise<{ id: number; response: RawResponse }> {
+  private async deliver(actor: Actor, req: SendRequest, parsed: ReturnType<typeof parseRequest>): Promise<Sent> {
     const url = urlOf(req.target, parsed.target);
     const host = `${req.target.host}:${req.target.port}`;
     if (actor.kind === 'agent') {
       const store = this.store;
+      if (this.waking) await this.waking;
       const { limits } = this.checkAgentMaySend(url);
       for (let rest; (rest = (this.restUntil.get(host) ?? 0) - Date.now()) > 0;) await new Promise((r) => setTimeout(r, rest));
       await this.pace(limits!.maxRatePerSec);
@@ -402,6 +411,7 @@ export class Engine extends EventEmitter {
       const fresh = this.checkAgentMaySend(url);
       this.store.kvSet('task', { ...fresh, used: { ...fresh.used, requests: fresh.used.requests + 1 } });
     }
+    const since = Date.now();
     const id = this.store.insertRequest({
       source: req.source, author: actorLabel(actor), reason: req.reason, identity: req.identity ?? this.identityOf(req.target, parsed.headers), leadId: req.leadId, method: parsed.method || '?', target: req.target,
       path: parsed.target, reqHeaders: parsed.headers, reqBody: parsed.body, rawRequest: req.bytes,
@@ -412,7 +422,42 @@ export class Engine extends EventEmitter {
     if (response.tlsError) this.noteCertificate(`${req.target.host}:${req.target.port}`, response.tlsError);
     this.store.setResponse(id, { status: response.status, respHeaders: response.headers, respBody: response.body, durationMs: response.durationMs, error: response.error });
     this.changed('traffic', 'task');
-    return { id, response };
+    const stopped = response.status === null && !req.exchange ? await this.lookIfStopped(actor, req.target, id, since) : null;
+    return { id, response, ...(stopped ? { stopped } : {}) };
+  }
+
+  /** The container the tested app runs in, when the start command named it. */
+  get appBox(): AppBox | null { return this.store.kvGet<AppBox | null>('appBox', null); }
+
+  /** After a request without an answer: did the app fall over? Then it is started again, and what happened is kept as a finding for the tester. */
+  private lookIfStopped(actor: Actor, target: { host: string; port: number }, id: number, since: number): Promise<string | null> {
+    const box = this.appBox, store = this.store;
+    if (!box || target.port !== box.port || !/^(localhost|127\.)/.test(target.host)) return Promise.resolve(null);
+    this.waking ??= (async () => {
+      const s = await startAgain(box, since).catch(() => null);
+      if (!s || store !== this.store) return null;
+      // Everything that was under way when it fell over. One of them did it.
+      const silent = store.listRequests({ limit: 60 }).filter((r) => r.status === null && r.id >= id - 50 && r.ts >= since - 60_000 && !store.listFindings().some((f) => f.kind === 'stopped' && f.requestIds.includes(r.id)));
+      const ids = silent.length ? silent.map((r) => r.id).sort((a, b) => a - b).slice(0, 20) : [id], first = store.getRequest(ids[0])!, key = ids.length === 1 ? tryOf(first.method, first.path) : '';
+      const lines = telling(s.log), after = s.back ? 'It was started again and answers.' : 'It was started again and does not answer: what it stored may stop it at every start, which is worse than one stop.';
+      const old = key ? store.listFindings().find((f) => f.kind === 'stopped' && (f.evidence as { key?: string }).key === key) : undefined;
+      if (old) {
+        const x = old.evidence as { times?: number };
+        store.setFindingEvidence(old.id, { ...x, times: (x.times ?? 1) + 1 });
+        this.changed('findings');
+        return `The app stopped again (${exitText(s.exitCode)}), as in finding ${old.id}: ${(x.times ?? 1) + 1} times now. ${after}`;
+      }
+      const findingId = store.addFinding({
+        author: actorLabel(actor), kind: 'stopped', status: 'needs_review', leadId: null, requestIds: ids,
+        title: `The app stops: ${key || `one of ${ids.length} requests sent together`}`.slice(0, 200),
+        proof: `The app's container ended with ${exitText(s.exitCode)} while ${ids.length === 1 ? `request ${ids[0]} was` : `requests ${ids.join(', ')} were`} waiting for an answer. ${after}`,
+        evidence: { key, exitCode: s.exitCode, log: lines.join('\n'), back: s.back },
+      });
+      this.placeFinding(findingId, ids, null, actor);
+      this.changed('findings');
+      return `The app stopped (${exitText(s.exitCode)}). ${after} Kept as finding ${findingId}, which needs review. ${ids.length > 1 ? `Requests ${ids.join(', ')} were under way: send them one at a time to see which did it. ` : 'Send it once more to see whether it does so every time. '}Its log ended with:\n${lines.slice(-6).map((l) => `  ${l.slice(0, 200)}`).join('\n')}`;
+    })().finally(() => { this.waking = null; });
+    return this.waking;
   }
 
   /** The test user whose saved session a request carries, if any. */

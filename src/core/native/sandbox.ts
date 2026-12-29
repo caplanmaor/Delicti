@@ -137,6 +137,17 @@ export function parseMeasure(output: string, mark: string): Omit<Measured, 'outp
   return m ? { seconds: Number(m[1]), peakMb: Math.round(Number(m[2]) / 1024), exitCode: Number(m[3]), timedOut: m[4] === '1' } : null;
 }
 
+const MAX_BACK = 20;
+/** Files come in as one line each, up to an empty line. What the script leaves in /tmp/out goes out the same way, marked with a word it is never told. */
+const SCRIPT = `mark=$1; mkdir /tmp/work /tmp/out; while read -r n d && [ -n "$n" ]; do printf %s "$d" | base64 -d > "/tmp/work/$n"; done
+cd /tmp/work; timeout -k 2 "$2" bash ./.script < /dev/null; code=$?
+find /tmp/out -maxdepth 1 -type f -size -1000k | sort | head -${MAX_BACK} | while read -r f; do printf '\\n%s %s ' "$mark" "$(basename "$f" | tr -c 'A-Za-z0-9._\\n-' _)"; base64 -w0 "$f"; done; echo; exit $code`;
+/** A script of the agent's own in a copy of what was built: as locked down as a replay, with a little more room. */
+export function scriptArgs(image: string, name: string, mark: string, seconds: number, l: NativeLimits): string[] {
+  return ['run', '--rm', '-i', '--init', '--name', name, '--network', 'none', '--read-only', '--tmpfs', '/tmp:rw,exec,size=512m', '--user', '65534:65534', '--workdir', '/tmp', '--log-driver', 'none',
+    '-e', `ASAN_OPTIONS=${ASAN}`, '-e', 'HOME=/tmp', ...lockedDown(l, 256), image, 'bash', '-c', SCRIPT, 'script', mark, String(seconds)];
+}
+
 /** The same clean run, but to see which lines of the project one input reaches. Only for libFuzzer programs. */
 export function reachArgs(image: string, name: string, p: Program, l: NativeLimits): string[] {
   const args = replayArgs(image, name, p, l), at = args.indexOf('bash');
@@ -226,7 +237,10 @@ export function stage(root: SourceRoot, to: string): { skipped: string[]; script
 
 /** What one run cost. */
 export interface Measured { seconds: number; peakMb: number; /** Minus a signal's number when a signal ended it. */ exitCode: number; timedOut: boolean; output: string }
+export interface ScriptResult { exitCode: number | null; output: string; ms: number; timedOut: boolean; files: { name: string; data: Buffer }[] }
 export interface Sandbox {
+  /** Runs a script where a build left its programs, with these files next to it. */
+  script(image: string, script: string, files: { name: string; data: Buffer }[], seconds: number, l: NativeLimits, signal: AbortSignal): Promise<ScriptResult>;
   build(job: BuildJob): Promise<BuildResult>;
   run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult>;
   /** The same, with the time and the memory it took. */
@@ -363,6 +377,20 @@ export class DockerSandbox implements Sandbox {
     await docker(reachArgs(image, name, p, l), { input, timeoutMs: l.replaySeconds * 1000 + 3000, signal, onTimeout: kill, onOut: (d) => { out.push(d); } });
     const list = parseReached(Buffer.concat(out).toString('utf8'));
     return list.length ? list : null;
+  }
+
+  async script(image: string, script: string, files: { name: string; data: Buffer }[], seconds: number, l: NativeLimits, signal: AbortSignal): Promise<ScriptResult> {
+    const id = randomBytes(5).toString('hex'), name = `delicti-script-${id}`, mark = randomBytes(16).toString('hex'), out: Buffer[] = [];
+    const kill = () => { void docker(['kill', name], { timeoutMs: 20_000 }).catch(() => {}); };
+    let size = 0;
+    const take = (d: Buffer) => { if ((size += d.length) < 40_000_000) out.push(d); };
+    const input = [{ name: '.script', data: Buffer.from(script.replace(/\r\n/g, '\n')) }, ...files].map((f) => `${f.name} ${f.data.toString('base64')}`).join('\n');
+    const r = await docker(scriptArgs(image, name, mark, seconds, l), { input: `${input}\n\n`, timeoutMs: (seconds + 15) * 1000, signal, onTimeout: kill, onOut: take });
+    if (r.code === 125) throw new Error(`Docker could not start the script: ${r.output.trim().slice(-400)}`);
+    const back: ScriptResult['files'] = [], text: string[] = [];
+    for (const line of Buffer.concat(out).toString('utf8').split('\n')) { const m = new RegExp(`^${mark} (\\S+) ([\\w+/=]*)$`).exec(line); if (m) back.push({ name: m[1], data: Buffer.from(m[2], 'base64') }); else text.push(line); }
+    const timedOut = r.timedOut || r.code === 124;
+    return { exitCode: timedOut ? null : r.code, output: `${text.join('\n').trim()}${r.output.trim() ? `\n--- error output ---\n${r.output.trim()}` : ''}`, ms: r.ms, timedOut, files: back };
   }
 
   async run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult> {

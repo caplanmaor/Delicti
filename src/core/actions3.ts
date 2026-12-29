@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import WebSocket from 'ws';
-import type { Engine } from './engine.js';
+import type { Engine, Sent } from './engine.js';
+import { readable } from './zip.js';
 import { actorLabel, BlockedError, type Actor, type HeaderPairs, type Identity, type RequestRecord } from './types.js';
-import { bodyWords, header as headerOf, parseRequest, prepareRaw, urlOf } from './httpText.js';
+import { bodyWords, headText, looksText, header as headerOf, parseRequest, prepareRaw, urlOf } from './httpText.js';
 import { buildReplay, isAuthHeader } from './accessTester.js';
 import type { RawResponse } from './rawSender.js';
 import { viewRequest } from './actions.js';
@@ -97,6 +98,19 @@ function taggedValues(r: RequestRecord): string[] {
 /** The headers of a request with a body that is not text. */
 const withBody = (text: string, body: Buffer) => { const head = text.split(/\r?\n\r?\n/)[0].split(/\r?\n/).filter((l) => !/^content-length\s*:/i.test(l)); return Buffer.concat([Buffer.from(`${head.join('\r\n')}\r\nContent-Length: ${body.length}\r\n\r\n`), body]); };
 
+const sends = (_e: Engine, p: { target: z.infer<typeof targetSchema>; raw: string; bodyBase64?: string }) => { const req = parseRequest(p.raw), body = p.bodyBase64 !== undefined ? Buffer.from(p.bodyBase64, 'base64') : req.body; return [{ url: urlOf(p.target, req.target), method: req.method, text: bodyWords(body, headerOf(req.headers, 'content-type') ?? '').slice(0, 1_000_000) }]; };
+
+/** Sends it, and once more after signing the test user in again when their session has run out. */
+async function sendAs(e: Engine, actor: Actor, p: { target: z.infer<typeof targetSchema>; raw: string; as?: string }, leadId: number | null, raw: string, go: (text: string) => Promise<Sent>): Promise<Sent & { signedInAgain: boolean }> {
+  const first = await go(raw);
+  // A session that worked before and is refused now has most likely run out. Once a minute at most, so that an address that always answers 401 does not cause a row of sign-ins.
+  const who = p.as ? e.identities[p.as] : null, at = who?.at?.[hostKey(p.target)] ?? 0;
+  if (p.as && first.response.status === 401 && who?.signIn && Date.now() - at > 60_000) {
+    try { await signInUser(e, actor, p.as, `${p.as}'s session had run out`, leadId); return { ...await go(asUser(e, p.raw, p.target, p.as)), signedInAgain: true }; } catch { /* The first answer stands. */ }
+  }
+  return { ...first, signedInAgain: false };
+}
+
 export function registerAgentTools(e: Engine) {
   e.define({
     name: 'sender.request', tool: 'sender', effect: 'network',
@@ -108,7 +122,7 @@ export function registerAgentTools(e: Engine) {
     }),
     asIs: ['bodyBase64'],
     description: 'Send one request in a single step: opens a Request Sender tab with it, sends it exactly as written and returns the response. Use `as` to send it as a test user. For a request you want to edit and resend, use sender.createTab and sender.send. A sent request cannot be undone.',
-    targets: (_e, p) => { const req = parseRequest(p.raw), body = p.bodyBase64 !== undefined ? Buffer.from(p.bodyBase64, 'base64') : req.body; return [{ url: urlOf(p.target, req.target), method: req.method, text: bodyWords(body, headerOf(req.headers, 'content-type') ?? '').slice(0, 1_000_000) }]; },
+    targets: sends,
     run: async (e, p, actor, reason, ctx) => {
       const data = p.bodyBase64 !== undefined ? Buffer.from(p.bodyBase64, 'base64') : null;
       if (data && parseRequest(p.raw).body.length) throw new Error('Give the body once: in raw, or as bodyBase64.');
@@ -118,16 +132,28 @@ export function registerAgentTools(e: Engine) {
         target: p.target, bytes: data ? withBody(text, data) : prepareRaw(text, { fixLineEndings: true, updateContentLength: true }), source: 'sender', reason, timeoutMs: p.timeoutMs,
         identity: p.as, leadId: ctx.leadId ?? e.draftLead('tab', tab.id),
       });
-      let { id, response } = await go(raw), signedInAgain = false;
-      // A session that worked before and is refused now has most likely run out. Once a minute at most, so that an address that always answers 401 does not cause a row of sign-ins.
-      const who = p.as ? e.identities[p.as] : null, at = who?.at?.[hostKey(p.target)] ?? 0;
-      if (p.as && response.status === 401 && who?.signIn && Date.now() - at > 60_000) {
-        try { await signInUser(e, actor, p.as, `${p.as}'s session had run out`, ctx.leadId); ({ id, response } = await go(asUser(e, p.raw, p.target, p.as))); signedInAgain = true; } catch { /* The first answer stands. */ }
-      }
+      const { id, response, signedInAgain, stopped } = await sendAs(e, actor, p, ctx.leadId, raw, go);
       const fresh = e.store.getTab(tab.id);
       if (fresh) { fresh.lastRequestId = id; e.store.saveTab(fresh); }
       e.changed('sender');
-      return { result: { tabId: tab.id, ...(signedInAgain ? { signedInAgain: `${p.as}'s session had run out, so they were signed in again first.` } : {}), ...viewRequest(e.store.getRequest(id)!, 100_000) }, detail: `request ${id}: ${response.status ?? response.error}` };
+      return { result: { tabId: tab.id, ...(signedInAgain ? { signedInAgain: `${p.as}'s session had run out, so they were signed in again first.` } : {}), ...(stopped ? { appStopped: stopped } : {}), ...viewRequest(e.store.getRequest(id)!, 100_000) }, detail: `request ${id}: ${response.status ?? response.error}` };
+    },
+  });
+
+  e.define({
+    name: 'script.send', tool: 'sender', effect: 'network', hidden: () => true,
+    schema: z.object({ target: targetSchema, raw: z.string().min(1), as: z.string().optional(), bodyBase64: z.string().max(9_000_000).optional(), timeoutMs: z.number().int().min(100).max(300_000).default(30_000) }),
+    asIs: ['bodyBase64'],
+    description: 'What the script proxy sends with. The same checks and limits as any other request, without a tab for each.',
+    targets: sends,
+    run: async (e, p, actor, reason, ctx) => {
+      const data = p.bodyBase64 !== undefined ? Buffer.from(p.bodyBase64, 'base64') : null;
+      const go = (text: string) => e.send(actor, { target: p.target, bytes: data ? withBody(text, data) : prepareRaw(text, { fixLineEndings: true, updateContentLength: true }), source: 'sender', reason, timeoutMs: p.timeoutMs, identity: p.as, leadId: ctx.leadId });
+      const { id, response, stopped } = await sendAs(e, actor, p, ctx.leadId, p.as ? asUser(e, p.raw, p.target, p.as) : p.raw, go);
+      const body = readable(response.body), text = looksText(body, header(response.headers, 'content-type'));
+      // A secret inside data that is not text is hidden as well. Data without one stays byte for byte what it is.
+      const plain = text ? '' : body.toString('latin1'), safe = plain && actor.kind === 'agent' ? e.redactor.redactText(plain) : plain;
+      return { result: { id, status: response.status, head: headText('HTTP/1.1', response.headers), text: text ? body.toString('utf8') : null, base64: text ? null : Buffer.from(safe, 'latin1').toString('base64'), error: response.error, stopped: stopped ?? null }, detail: `request ${id}: ${response.status ?? response.error}` };
     },
   });
 

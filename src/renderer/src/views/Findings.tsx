@@ -13,7 +13,7 @@ export async function exportReport(ids: number[] | undefined, name: string) {
 }
 
 const RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-const KIND: Record<string, string> = { crash: 'Crash', idor: 'Access control', stored: 'Stored input', exposure: 'Exposure', reflection: 'Reflected input', redirect: 'Open redirect', 'by-hand': 'Checked by hand', callback: 'Callback', leak: 'Data leak', 'prompt-leak': 'Prompt leak' };
+const KIND: Record<string, string> = { crash: 'Crash', stopped: 'App stopped', idor: 'Access control', stored: 'Stored input', exposure: 'Exposure', reflection: 'Reflected input', redirect: 'Open redirect', 'by-hand': 'Checked by hand', callback: 'Callback', leak: 'Data leak', 'prompt-leak': 'Prompt leak' };
 /** The title without the request it was found on: the page shows that on its own line. */
 const headingOf = (f: any) => String(f.title).replace(/: [A-Z]+ \S+$/, '') || f.title;
 const statusOf = (f: any) => (f.kind === 'by-hand' ? 'byhand' : f.status);
@@ -165,7 +165,7 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
             {first && <div className="fendpoint"><span className="method">{first.method}</span><code title={first.path}>{first.path}</code>{first.host && <span className="muted ellipsis" title={hostOf(first)}>{hostOf(first)}</span>}</div>}
           </div>
           <div className="fhead-actions">
-            {f.kind !== 'by-hand' && f.kind !== 'crash' && <button className="btn" disabled={busy} onClick={retest} title="Send the same requests again and check whether the proof is still there, for example after a fix"><Icon name="retest" size={14} className={busy ? 'spin' : ''} />{busy ? 'Retesting' : 'Retest'}</button>}
+            {f.kind !== 'by-hand' && f.kind !== 'crash' && f.kind !== 'stopped' && <button className="btn" disabled={busy} onClick={retest} title="Send the same requests again and check whether the proof is still there, for example after a fix"><Icon name="retest" size={14} className={busy ? 'spin' : ''} />{busy ? 'Retesting' : 'Retest'}</button>}
             <button className="btn" onClick={() => exportReport([id], f.title)}><Icon name="export" size={14} />Export</button>
           </div>
         </div>
