@@ -1,3 +1,4 @@
+import { changingCommand } from './leads.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Engine } from './engine.js';
@@ -80,6 +81,8 @@ export function registerCompare(e: Engine) {
         const rec = e.store.getRequest(id);
         if (!rec) throw new Error(`No request ${id}`);
         if (!['GET', 'HEAD'].includes(rec.method)) throw new BlockedError(`Request ${id} is a ${rec.method}. Only GET requests are compared, because each one is sent several times.`);
+        const does = changingCommand(rec.path);
+        if (does) throw new BlockedError(`Request ${id} runs the command ${does.slice(0, 40)}, which changes something, and comparing would run it ${who.length} times. Leave it out and compare what it changed instead. To test who may run it, send it once as the user who should not.`);
         const row: Seen[] = [], key = `${rec.host}:${rec.port}`, target = { scheme: rec.scheme as 'http' | 'https', host: rec.host, port: rec.port };
         for (const n of who) {
           const auth = () => (n === NOBODY ? null : e.identities[n].auth[key] ?? e.identities[n].auth[rec.host] ?? null);
@@ -120,7 +123,7 @@ export function registerCompare(e: Engine) {
       if (!ua || !ub || !ug) throw new BlockedError('One of these requests carries a session of nobody known. Send them as test users, with `as`.');
       if (ua === ub) throw new BlockedError(`Requests ${a.id} and ${b.id} were both sent as ${ua}.`);
       if (ub !== ug) throw new BlockedError(`Request ${g.id} was sent as ${ug}, and ${b.id} as ${ub}. Both must be the user who should not get the value.`);
-      if (a.method !== b.method || urlOf(a) !== urlOf(b)) throw new BlockedError(`Requests ${a.id} and ${b.id} are not for the same address.`);
+      if (a.method !== b.method || urlOf(a) !== urlOf(b)) throw new BlockedError(`Requests ${a.id} and ${b.id} are not the same request: one is ${a.method} ${a.path.slice(0, 120)}, the other ${b.method} ${b.path.slice(0, 120)}. Send the owner's request once more as the other user, and give that one.`);
       if (!telling(p.value, Object.keys(e.identities))) throw new BlockedError('That value is too common to show anything. Use one that you chose, such as an unusual name.');
       const text = (r: RequestRecord) => r.respBody.toString('utf8'), at = [...(leavesOf(text(a)) ?? [])].filter(([, v]) => [...v].some((x) => x === p.value)).map(([k]) => k);
       if (!good(a) || !at.length) throw new BlockedError(`The reply to request ${a.id} has no field with exactly that value.`);

@@ -58,6 +58,12 @@ export const STATIC = /\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|
 const COMMAND = /^(param|action|cmd|command|do|op|operation|func|function|method|rquest|ajax_action)$/i;
 const commandOf = (query: string) => { for (const [k, v] of new URLSearchParams(query)) if (COMMAND.test(k) && /^[a-z][a-z_.-]{2,40}$/i.test(v)) return `?${k}=${v}`; return ''; };
 
+/** The command in such an address, when its name says that it changes something: `addscene`, `deleteuser`. */
+export function changingCommand(path: string): string | null {
+  const at = path.indexOf('?'), c = at < 0 ? '' : commandOf(path.slice(at + 1)).split('=')[1] ?? '';
+  return /^(add(?!ress)|create|set(?!tings?$)|update|edit|delete|del(?=[A-Z_-])|remove|rename|clear|reset|switch(?!es)|toggle|save|enable|disable|execute|upload|restart|reboot|shutdown|make(?=[a-z]*(fav|default)))/i.test(c) ? c : null;
+}
+
 /** One endpoint for every record: `/api/orders/1001` and `/api/orders/2002` are both `/api/orders/{id}`. */
 export function endpointOf(path: string): string {
   const clean = path.split(/[?#]/)[0] || '/';

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { callTool, Engine, TESTER } from '../src/core/index.js';
 import { boxAt, telling, tryOf } from '../src/core/appBox.js';
 import { ScriptDoor } from '../src/core/scriptDoor.js';
-import { endpointOf, normalizeEndpoint } from '../src/core/leads.js';
+import { changingCommand, endpointOf, normalizeEndpoint } from '../src/core/leads.js';
 import { movesOf } from '../src/core/steer.js';
 
 let e: Engine, server: http.Server, port: number, door: ScriptDoor, open = true, seen: { url: string; headers: http.IncomingHttpHeaders; body: Buffer }[];
@@ -92,6 +92,19 @@ describe('apps with one address for everything', () => {
     expect(endpointOf('/json.htm?type=command&param=getusers&idx=4')).toBe('/json.htm?param=getusers');
     expect(normalizeEndpoint('http://x:1/json.htm?param=getusers')).toBe('/json.htm?param=getusers');
     for (const q of ['?q=getusers', '?action=17', '?param=../x', '?']) expect(endpointOf(`/a/7${q}`)).toBe('/a/{id}');
+  });
+  it('do not run a command that changes something several times to compare it', async () => {
+    for (const c of ['addscene', 'deleteuser', 'setused', 'switchlight', 'clearlog', 'resetsecuritystatus']) expect(changingCommand(`/json.htm?param=${c}`)).toBe(c);
+    for (const c of ['getusers', 'settings', 'switches', 'address', 'devices_list']) expect(changingCommand(`/json.htm?param=${c}`)).toBeNull();
+    const login = await through(at('/login'));
+    await call('access_adoptSession', { name: 'bob', requestId: Number(login.headers['x-delicti-request']) });
+    const r = await through(at('/json.htm?param=addscene&name=x')), sent = seen.length;
+    expect((await call('access_compare', { requestIds: [Number(r.headers['x-delicti-request'])] })).message).toMatch(/addscene, which changes something/);
+    expect(seen).toHaveLength(sent);
+  });
+  it('are not called untouched after a request without a lead', async () => {
+    await through(at('/json.htm?param=getusers'));
+    expect(movesOf(e).map((m) => m.what).join()).not.toContain('getusers');
   });
   it('keep the conversation of a protocol inside the app when a request is sent as a user', async () => {
     const login = await through(at('/login'));

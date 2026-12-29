@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Engine } from './engine.js';
 import { coverageOf, CHECKS } from './coverage.js';
-import { graphOf } from './leads.js';
+import { endpointOf, graphOf } from './leads.js';
 import { ideasOf, timeOf } from './ideas.js';
 import { gradeRun } from './native/workshop.js';
 import { areasOf, filesOf } from './native/research.js';
@@ -94,8 +94,10 @@ export function movesOf(e: Engine): Move[] {
     if (near) add(`Make the checks next to finding ${near.findingId}`, `"${CHECKS[near.check]}" on ${near.path} is not done, and the same problem is often repeated there.`, 'leads_coverage', 'coverage');
     const idle = g.leads.filter((l) => l.kind === 'lead' && l.status === 'idea' && !isArea.has(l.id));
     if (idle.length) add(`Test lead ${idle[0].id}: ${idle[0].title}`, `Nothing was sent for it yet${idle.length > 1 ? `, nor for ${idle.length - 1} more` : ''}.`, `sender_request with leadId=${idle[0].id}`, `send ... --lead ${idle[0].id}`);
-    const bare = g.endpoints.filter((x) => !x.leadIds.length && !x.requests);
-    if (bare.length) add(`Look at ${bare[0].path}`, `Nobody has sent anything to it${bare.length > 1 ? `, or to ${bare.length - 1} other addresses` : ''}.`, 'sender_request', `send GET ${bare[0].path}`);
+    // Sent without naming a lead still counts as sent.
+    const sent = new Set(e.store.listRequests({ limit: 5000 }).filter((r) => r.author.startsWith('agent:')).flatMap((r) => { const p = endpointOf(r.path).toLowerCase(); return [p, `${r.host}:${r.port}${p}`]; }));
+    const bare = g.endpoints.filter((x) => !x.leadIds.length && !x.requests && !sent.has(x.path.toLowerCase()));
+    if (bare.length) add(`Look at ${bare[0].path}`, `No agent has sent anything to it${bare.length > 1 ? `, or to ${bare.length - 1} other addresses` : ''}.`, 'sender_request', `send GET ${bare[0].path}`);
     const did = new Set(e.store.listLog({ limit: 5000 }).filter((l) => l.outcome === 'ok').map((l) => l.action));
     if (sources.length && !did.has('recon.promises')) add('Read what the project promises about access', 'Each promise is a test, and the ones that are broken are problems nobody can call intended.', 'recon_promises', 'promises');
     const reads = Object.keys(e.identities).length > 1 && c.total > 0 && !did.has('access.compare') ? e.store.listRequests({ limit: 200 }).filter((r) => r.method === 'GET' && r.status !== null && r.status >= 200 && r.status < 300 && /json/i.test(r.mime ?? '')).slice(0, 3) : [];

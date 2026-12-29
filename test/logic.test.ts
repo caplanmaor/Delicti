@@ -87,7 +87,7 @@ describe('comparing what each user gets', () => {
     expect((await prove({ value: PHOTO })).message).toContain('nothing is held back');
     expect((await prove({ value: 'alice' })).message).toContain('too common');
     expect((await prove({ otherRequestId: a })).message).toContain('both sent as alice');
-    expect((await prove({ otherRequestId: o })).message).toContain('not for the same address');
+    expect((await prove({ otherRequestId: o })).message).toContain('not the same request');
     expect((await prove({ givenRequestId: o })).message).toContain('does not hold the value');
     const echo = (await send('GET /api/echo?q=Zebulon%20Quartz', 'bob', { q: 'Zebulon Quartz' })).result.id;
     expect((await prove({ givenRequestId: echo })).message).toContain('sent that value itself');
