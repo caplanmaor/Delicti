@@ -433,12 +433,13 @@ export function registerActions(e: Engine) {
         // A sign-in request: the session is in what came back.
         const jar = r.respHeaders.filter(([k]) => k.toLowerCase() === 'set-cookie').map(([, v]) => v.split(';')[0].trim()).filter((c) => c.indexOf('=') > 0);
         if (jar.length) { auth = { cookie: jar.join('; ') }; signIn = { steps: [r.id], scheme: 'Bearer' }; }
-        else {
+        // Some apps give both: the cookie for pictures, the token for everything else.
+        {
           let body: unknown = null;
           try { body = JSON.parse(r.respBody.toString('utf8')); } catch { /* not JSON */ }
-          const field = ['token', 'access_token', 'accessToken', 'jwt', 'id_token', 'data.token', 'data.access_token', 'data.accessToken', 'session.token']
+          const field = ['token', 'access_token', 'accessToken', 'access', 'jwt', 'id_token', 'data.access', 'tokens.access', 'data.token', 'data.access_token', 'data.accessToken', 'session.token']
             .find((path) => { const v = path.split('.').reduce<unknown>((o, k) => (o as Record<string, unknown> | null)?.[k], body); return typeof v === 'string' && v.length >= 8; });
-          if (field) { auth = { authorization: `Bearer ${field.split('.').reduce<unknown>((o, k) => (o as Record<string, unknown>)[k], body)}` }; signIn = { steps: [r.id], tokenField: field, scheme: 'Bearer' }; }
+          if (field) { auth = { ...auth, authorization: `Bearer ${field.split('.').reduce<unknown>((o, k) => (o as Record<string, unknown>)[k], body)}` }; signIn = { steps: [r.id], tokenField: field, scheme: 'Bearer' }; }
         }
       }
       if (!Object.keys(auth).length) throw new BlockedError(`Request ${p.requestId} carries no cookie or authorization header, and its reply set no cookie and returned no token, so there is no session to adopt.`);
@@ -543,7 +544,7 @@ export function registerActions(e: Engine) {
         }
         const b = await go(signedInAgain.includes(p.other) ? other.auth[hostKey(rec)] ?? otherAuth : otherAuth, p.other);
         const anon = await go(null, 'signed out');
-        const j = judge(open(a.response), open(b.response), open(anon.response), owner.markers);
+        const j = judge(open(a.response), open(b.response), open(anon.response), owner.markers, p.owner);
         const sends = { owner: a.id, other: b.id, signedOut: anon.id };
         const row: (typeof results)[number] = { requestId: rec.id, method: rec.method, url, verdict: j.verdict, reasons: j.reasons, sends };
         if (j.verdict === 'confirmed' || j.verdict === 'needs_review') {

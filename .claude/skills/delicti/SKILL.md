@@ -17,6 +17,7 @@ Run it with `npx @caplanmaor/delicti`, written `delicti` below. In a clone of th
 5. Sign in both test accounts with `delicti send POST /login --json @file`, then make each a test user: `delicti user alice --from <request id> --marker alice@example.com`. The marker is something only they own.
 6. For each idea, add a lead: `delicti call leads_add title="..." endpoint=/api/orders/{id} reason="..."`. Send with `--lead <id>`.
 7. Can one user reach the other's data? `delicti access-test <request ids> --owner alice --other bob --lead <id>`. Add `--unsafe` for changes to records you created in this test.
+   Then look for broken promises: `delicti promises` lists what the project says about who may see what, and `delicti compare <request ids>` shows what each user gets and what was held back at one address but given at another.
 8. After every finding, and before you finish: `delicti coverage`. Make the checks it lists, starting with the ones next to a finding.
 9. `delicti report --out security-report.md`, then `delicti stop`.
 

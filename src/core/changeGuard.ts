@@ -16,6 +16,10 @@ interface Named { kinds: string[]; id: string }
 const DELETES = /^(delete|remove|destroy|purge|erase|wipe)$/;
 const UPDATES = /^(update|edit|modify|change|cancel|disable|archive|close)$/;
 const OTHER_VERBS = /^(create|add|new|get|save|set)$/;
+/** Parts of an address that name no kind of record. */
+const NO_KIND = /^(api|rest|v\d+)$/;
+/** Addresses that take a file or make a copy. Their reply names the new record by its own kind. */
+const BRINGS_IN = /^(upload|uploads|import|imports|duplicate|copy|clone)$/;
 const LONG_ID = /^(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}|(?=.*\d)[A-Za-z0-9_-]{24,})$/i;
 const VERSION = /^(v\d+([.]\d+)*|\d{4}-\d{2}(-\d{2})?)$/i;
 /** Words that are also likely names for a test user, and say nothing about whose record a path is. */
@@ -30,6 +34,7 @@ const verbOf = (s: string) => words(s)[0] ?? '';
 /** `notes`, `note`, `createNote` and `delete-note` are all about a `note`. */
 function kindOf(s: string): string {
   const w = words(s).filter((x) => !DELETES.test(x) && !UPDATES.test(x) && !OTHER_VERBS.test(x)).join('-');
+  if (NO_KIND.test(w)) return '';
   return w.endsWith('ies') ? `${w.slice(0, -3)}y` : w.replace(/s$/, '');
 }
 
@@ -54,13 +59,20 @@ function bodyFields(req: ParsedRequest): [string, string][] {
   return /x-www-form-urlencoded/i.test(header(req.headers, 'content-type') ?? '') ? [...new URLSearchParams(text)] : [];
 }
 
+/** The kind that stands last in a row of address parts. `/albums/user/1` is a user's album, not user 1. */
+function lastKind(segs: string[]): string | undefined {
+  const at = segs.map((s) => (isId(s) ? '' : kindOf(s))), i = at.findLastIndex(Boolean);
+  if (i < 0) return undefined;
+  return at[i] === 'user' && i > 0 && at[i - 1] && !/^(admin|manage|auth|account)$/.test(at[i - 1]) ? `${at[i - 1]}-user` : at[i];
+}
+
 /** The records an address names, by path and by query. `people` are other test users' names, for paths like /users/bob. */
 function namedIn(a: Address, fields: [string, string][], people: string[] = []): Named[] {
   const out: Named[] = [];
-  const kinds = a.segs.filter((s) => !isId(s)).map(kindOf).filter(Boolean);
+  const last = lastKind(a.segs), kinds = [...new Set([...a.segs.filter((s) => !isId(s)).map(kindOf).filter((k) => k && !(k === 'user' && last?.endsWith('-user'))), ...(last ? [last] : [])])];
   a.segs.forEach((s, i) => {
     if (!isId(s) && !people.includes(s.toLowerCase())) return;
-    const before = a.segs.slice(0, i).filter((x) => !isId(x)).map(kindOf).filter(Boolean).at(-1);
+    const before = lastKind(a.segs.slice(0, i));
     out.push({ kinds: before ? [before] : [], id: s });
   });
   for (const [k, v] of fields) {
@@ -113,7 +125,7 @@ export class ChangeGuard {
     for (const n of named) {
       if (n.kinds.some((k) => made.has(keyOf(host, k, n.id)))) continue;
       if (effect === 'update' && as && ids[as] && this.owns(host, as, n)) continue;
-      return `Not sent: ${what} would ${effect === 'delete' ? 'delete' : 'change'} ${n.kinds[0] ?? 'record'} ${this.hide(n.id).slice(0, 60)}, which was not created in this test${effect === 'delete' ? '' : as && ids[as] ? `, and no recorded reply shows it is ${as}'s own` : ', and the request is not sent as a test user'}. ${HOW}`;
+      return `Not sent: ${what} would ${effect === 'delete' ? 'delete' : 'change'} ${n.kinds.at(-1) ?? 'record'} ${this.hide(n.id).slice(0, 60)}, which was not created in this test${effect === 'delete' ? '' : as && ids[as] ? `, and no recorded reply shows it is ${as}'s own` : ', and the request is not sent as a test user'}. ${HOW}`;
     }
     return null;
   }
@@ -139,10 +151,12 @@ export class ChangeGuard {
   note(host: { host: string; port: number }, req: ParsedRequest, res: Pick<RawResponse, 'status' | 'headers' | 'body'>) {
     if (req.method.toUpperCase() !== 'POST' || res.status === null || res.status < 200 || res.status > 399) return;
     const a = addressOf(req.target);
-    if (effectOf(req, a, bodyFields(req)) !== 'update' || a.segs.some((s) => UPDATES.test(verbOf(s)))) return;
-    const kind = a.segs.filter((s) => !isId(s)).map(kindOf).filter(Boolean).at(-1);
-    if (!kind) return;
-    const ids: string[] = [];
+    const fields = bodyFields(req), kind = lastKind(a.segs);
+    if (effectOf(req, a, fields) !== 'update' || !kind) return;
+    // `POST /albums/edit` with 201 and no id in the request made something, whatever the address is called.
+    if (a.segs.some((s) => UPDATES.test(verbOf(s))) && !(res.status === 201 && !namedIn(a, [...a.query, ...fields]).length)) return;
+    const path = new Set([kind, ...a.segs.filter((s) => !isId(s)).map(kindOf).filter(Boolean)]), brings = a.segs.some((s) => BRINGS_IN.test(verbOf(s)));
+    const ids: string[] = [], others: [string, string][] = [];
     const to = header(res.headers, 'location');
     if (to) { const l = addressOf(to.startsWith('/') || /^https?:/i.test(to) ? to : `/${to}`); const last = namedIn(l, l.query).at(-1); if (last?.kinds.includes(kind)) ids.push(last.id); }
     if (res.status < 300 && res.body.length < 1_000_000) {
@@ -153,6 +167,8 @@ export class ChangeGuard {
         for (const r of at) if (r && typeof r === 'object' && !Array.isArray(r)) for (const [k, v] of Object.entries(r)) {
           const about = /^(.+?)[_-]?(id|uuid|guid)$/i.exec(k)?.[1];
           if ((typeof v === 'string' || typeof v === 'number') && (/^_?(id|uuid|guid)$/i.test(k) || (about && kindOf(about) === kind))) ids.push(String(v));
+          // `POST /stacks/manual` answers with a `stack_id`, and an upload with the id of what it became.
+          else if ((typeof v === 'string' || typeof v === 'number') && about && (path.has(kindOf(about)) || (brings && LONG_ID.test(String(v))))) others.push([kindOf(about), String(v)]);
           // An invitation is accepted with its token, not its id. Only the token in the reply that created it counts.
           else if (typeof v === 'string' && v.length >= 16 && BY_TOKEN.test(kind) && /^(token|code)$/i.test(k)) ids.push(v);
         }
@@ -161,12 +177,15 @@ export class ChangeGuard {
     // An id the request named, or that was already read, was there before.
     const said = new Set([...a.segs, ...a.query.map(([, v]) => v), ...bodyFields(req).map(([, v]) => v)]);
     const store = this.store();
-    const known = (id: string) => store.listRequests({ host: host.host, method: 'GET', limit: 2000 }).some((s) => {
+    const known = (id: string, k = kind) => store.listRequests({ host: host.host, method: 'GET', limit: 2000 }).some((s) => {
       if (s.port !== host.port || s.status === null || s.status < 200 || s.status > 299) return false;
       const g = addressOf(s.path);
-      return namedIn(g, g.query).some((n) => same(n, { kinds: [kind], id }));
+      return namedIn(g, g.query).some((n) => same(n, { kinds: [k], id }));
     });
-    const fresh = [...new Set(ids)].filter((id) => id && !said.has(id) && !known(id)).map((id) => keyOf(host, kind, id));
+    // An id of another kind counts only when no earlier reply has it: a comment also names the post it belongs to.
+    const seen = (id: string) => store.listRequests({ host: host.host, limit: 2000 }).slice(1).some((s) => s.port === host.port && !!store.getRequest(s.id)?.respBody.includes(id));
+    const fresh = [...[...new Set(ids)].filter((id) => id && !said.has(id) && !known(id)).map((id) => keyOf(host, kind, id)),
+      ...others.filter(([k, id]) => id && !said.has(id) && !known(id, k) && !seen(id)).map(([k, id]) => keyOf(host, k, id))];
     if (fresh.length) store.kvSet('created', [...new Set([...this.created(), ...fresh])].slice(-5000));
   }
 }

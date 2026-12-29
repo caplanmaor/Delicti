@@ -88,6 +88,10 @@ export function movesOf(e: Engine): Move[] {
     if (idle.length) add(`Test lead ${idle[0].id}: ${idle[0].title}`, `Nothing was sent for it yet${idle.length > 1 ? `, nor for ${idle.length - 1} more` : ''}.`, `sender_request with leadId=${idle[0].id}`, `send ... --lead ${idle[0].id}`);
     const bare = g.endpoints.filter((x) => !x.leadIds.length && !x.requests);
     if (bare.length) add(`Look at ${bare[0].path}`, `Nobody has sent anything to it${bare.length > 1 ? `, or to ${bare.length - 1} other addresses` : ''}.`, 'sender_request', `send GET ${bare[0].path}`);
+    const did = new Set(e.store.listLog({ limit: 5000 }).filter((l) => l.outcome === 'ok').map((l) => l.action));
+    if (sources.length && !did.has('recon.promises')) add('Read what the project promises about access', 'Each promise is a test, and the ones that are broken are problems nobody can call intended.', 'recon_promises', 'promises');
+    const reads = Object.keys(e.identities).length > 1 && c.total > 0 && !did.has('access.compare') ? e.store.listRequests({ limit: 200 }).filter((r) => r.method === 'GET' && r.status !== null && r.status >= 200 && r.status < 300 && /json/i.test(r.mime ?? '')).slice(0, 3) : [];
+    if (reads.length) add('Compare what each user gets for the same thing', 'What is held back at one address is sometimes given at another. Take every address that shows one shared record.', `access_compare requestIds=[${reads.map((r) => r.id).join(',')}]`, `compare ${reads.map((r) => r.id).join(' ')}`);
     const left = c.total - c.made;
     if (left > 0 && !near) add(`Make the ${left} checks that are left`, 'They are worked out from what each address takes.', 'leads_coverage', 'coverage');
     if (!c.total && !g.leads.length) add('Look around in the app', 'Nothing was sent yet.', 'sender_request GET /', 'send GET /');

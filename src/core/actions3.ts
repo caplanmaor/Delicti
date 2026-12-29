@@ -107,14 +107,20 @@ export function registerAgentTools(e: Engine) {
     run: async (e, p, actor, reason, ctx) => {
       const raw = p.as ? asUser(e, p.raw, p.target, p.as) : p.raw;
       const tab = e.store.createTab({ title: p.title, group: null, target: p.target, raw, author: actorLabel(actor), changed: [] });
-      const { id, response } = await e.send(actor, {
-        target: p.target, bytes: prepareRaw(raw, { fixLineEndings: true, updateContentLength: true }), source: 'sender', reason, timeoutMs: p.timeoutMs,
+      const go = (text: string) => e.send(actor, {
+        target: p.target, bytes: prepareRaw(text, { fixLineEndings: true, updateContentLength: true }), source: 'sender', reason, timeoutMs: p.timeoutMs,
         identity: p.as, leadId: ctx.leadId ?? e.draftLead('tab', tab.id),
       });
+      let { id, response } = await go(raw), signedInAgain = false;
+      // A session that worked before and is refused now has most likely run out. Once a minute at most, so that an address that always answers 401 does not cause a row of sign-ins.
+      const who = p.as ? e.identities[p.as] : null, at = who?.at?.[hostKey(p.target)] ?? 0;
+      if (p.as && response.status === 401 && who?.signIn && Date.now() - at > 60_000) {
+        try { await signInUser(e, actor, p.as, `${p.as}'s session had run out`, ctx.leadId); ({ id, response } = await go(asUser(e, p.raw, p.target, p.as))); signedInAgain = true; } catch { /* The first answer stands. */ }
+      }
       const fresh = e.store.getTab(tab.id);
       if (fresh) { fresh.lastRequestId = id; e.store.saveTab(fresh); }
       e.changed('sender');
-      return { result: { tabId: tab.id, ...viewRequest(e.store.getRequest(id)!, 100_000) }, detail: `request ${id}: ${response.status ?? response.error}` };
+      return { result: { tabId: tab.id, ...(signedInAgain ? { signedInAgain: `${p.as}'s session had run out, so they were signed in again first.` } : {}), ...viewRequest(e.store.getRequest(id)!, 100_000) }, detail: `request ${id}: ${response.status ?? response.error}` };
     },
   });
 

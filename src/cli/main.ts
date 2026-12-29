@@ -38,6 +38,10 @@ Test
                          A marker is something only they own, such as their email
   access-test <request ids> --owner <user> --other <user>   can one user reach what belongs to the other?
       --unsafe           also requests that change data                --lead <id>
+  compare <request ids>  the same addresses as every user and signed out, field by field, and what was held back at one
+                         and given at another    --as <users, with commas>  --full
+  promises [word]        what the project says about who may see or do what. Each one is a test. Needs --source
+  body <request id> --save <file>   keep a picture or another file the target sent
   coverage [--all]       which checks were made on each endpoint, and which are left
   findings [id]          what was proved
   report [--out <file>]  a Markdown report
@@ -79,7 +83,7 @@ Everything else
       guide ai           the part on AI assistants and WebSockets
       guide code         how to research C and C++ code
   tools [name]           every tool, or one tool with its parameters
-  call <tool> [name=value ...]      use any tool. Or one JSON object, - for standard input, or @file
+  call <tool> [name=value ...]      use any tool. Or one JSON object, - for standard input, or --json @file
   run <address>          an unattended test by the built-in agent with your own API key, for CI. See: run --help
   app                    open the desktop app on these projects
 
@@ -244,6 +248,7 @@ async function accessTest(args: string[]) {
 
 /** name=value pairs, so that nothing depends on how a shell treats quotes. A value that reads as JSON is used as JSON. */
 async function argsOf(rest: string[]): Promise<Record<string, unknown>> {
+  if (rest[0] === '--json') { if (rest.length !== 2) throw new UsageError('--json takes one JSON object, or @file.'); rest = [rest[1]]; }
   if (!rest.length) return {};
   if (rest.length === 1 && (/^[-@{]/.test(rest[0]))) {
     try { const o = JSON.parse(await value(rest[0])); if (o && typeof o === 'object' && !Array.isArray(o)) return o; } catch (err) { if (err instanceof UsageError) throw err; }
@@ -261,8 +266,8 @@ async function argsOf(rest: string[]): Promise<Record<string, unknown>> {
 
 const GUIDE = () => `You are using Delicti from a terminal. Commands start with: ${launcher()}
 The text below names tools, such as leads_add. Use any of them with: call leads_add title="Orders" endpoint=/api/orders/{id} reason="..."
-The commands start, send, user, access-test, coverage, findings and report cover the usual work. Run "tools" for the list and "tools <name>" for parameters.
-Where the text says access_run, access-test does it. sender_request is send, access_adoptSession is user, findings_report is report, recon_run is recon, task_next is next, notes_plan is lookup, notes_add is note. What the person watching says comes at the end of a command's output.
+The commands start, send, user, access-test, compare, promises, coverage, findings and report cover the usual work. Run "tools" for the list and "tools <name>" for parameters.
+Where the text says access_run, access-test does it. access_compare is compare, recon_promises is promises. sender_request is send, access_adoptSession is user, findings_report is report, recon_run is recon, task_next is next, notes_plan is lookup, notes_add is note. What the person watching says comes at the end of a command's output.
 A form sign-in is sent with --data, a JSON one with --json. Give both the body in a file, as --data @file, so that passwords stay out of the command.
 Examples:
   call findings_proveReflection requestId=12 leadId=3 reason="..."
@@ -426,6 +431,34 @@ async function watch() {
 }
 
 const itemLine = (i: any) => `  ${i.ref.padEnd(16)} ${i.date}  ${i.state}: ${i.title}${i.places.length ? `\n${' '.repeat(19)}${i.places.slice(0, 3).join(', ')}` : ''}`;
+async function compare(args: string[]) {
+  const { values: v, positionals } = parse(args, { as: { type: 'string' }, full: { type: 'boolean' }, lead: { type: 'string' }, reason: { type: 'string' } });
+  const ids = positionals.flatMap((p) => p.split(',')).filter(Boolean).map((p) => int(p, 'A request id'));
+  if (!ids.length) throw new UsageError('compare <request ids>, such as: compare 12 15 18');
+  const r = need(await c.call('access_compare', { requestIds: ids, ...(v.as ? { as: v.as.split(',').map((s) => s.trim()).filter(Boolean) } : {}), reason: v.reason ?? 'What does each user get here', ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}) }));
+  for (const x of r.compared) {
+    say(`${x.url}`);
+    for (const [who, what] of Object.entries(x.got)) say(`  ${who}: ${what}`);
+    const rows = v.full ? x.differentFields : x.differentFields.slice(0, 20), hidden = x.differentFields.length - rows.length;
+    for (const { field, ...by } of rows) say(`    ${field || '(the list itself)'}\n${Object.entries(by).map(([who, val]) => `      ${who}: ${val}`).join('\n')}`);
+    if (hidden > 0) say(`    ${plural(hidden, 'more field')} differ: --full`);
+    if (x.more) say(`    ${x.more} further fields differ and are not shown.`);
+  }
+  if (r.withheldButGiven.length) say(`\nHeld back at one place, given at another\n${r.withheldButGiven.map((o: any) => `  ${JSON.stringify(o.value)}: held back from ${o.withheldFrom} at ${o.at}\n    but given at ${o.butGivenAt}\n    call findings_proveWithheld value=... ownerRequestId=${o.requests.owner} otherRequestId=${o.requests.other}${o.requests.given === o.requests.other ? '' : ` givenRequestId=${o.requests.given}`} promise="<why they should not get it>" reason="..."`).join('\n')}`);
+  say(`\n${r.note}`);
+}
+
+async function promises(args: string[]) {
+  const { values: v, positionals } = parse(args, { source: { type: 'string' }, limit: { type: 'string' } });
+  const all = need<any[]>(await c.call('recon_promises', { ...(v.source ? { source: v.source } : {}), ...(positionals.length ? { about: positionals.join(' ') } : {}), ...(v.limit ? { limit: int(v.limit, '--limit') } : {}) }));
+  for (const s of all) {
+    if (s.readFirst.length) say(`Read first, for what this project calls a problem: ${s.readFirst.join(', ')}\n`);
+    say(s.found ? `${s.found} found in ${s.source}, best ${s.promises.length}:\n${s.promises.map((p: any) => `  ${p.at}\n    ${p.text}`).join('\n')}` : `Nothing found in ${s.source}.`);
+    if (s.newestFeatures.length) say(`\nNewest features. Old rules are most often forgotten here:\n${s.newestFeatures.map((f: any) => `  ${f.date}  ${f.title}`).join('\n')}`);
+  }
+  say('\nThese are tests, not facts: for each, find every address that shows the same data, and check them all with compare. Only about one subject: promises <word>');
+}
+
 async function recon(args: string[]) {
   const { values: v, positionals: [ref] } = parse(args, { find: { type: 'string' }, again: { type: 'boolean' }, offline: { type: 'boolean' }, source: { type: 'string' } });
   if (v.offline) { await c.control('offline', {}); say('Nothing is looked up online for this project from now on.'); }
@@ -470,7 +503,15 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     if (!was) say(`\nNew to Delicti? Read: ${launcher()} guide${target ? '' : ' code'}`);
   },
   status,
-  recon,
+  recon, compare, promises,
+  async body(args) {
+    const { values: v, positionals: [id] } = parse(args, { save: { type: 'string' } });
+    if (!id || !v.save) throw new UsageError('body <request id> --save <file>');
+    if (fs.existsSync(v.save)) throw new UsageError(`${v.save} is already there.`);
+    const r = await c.control('body', { id: int(id, 'A request id') }) as { mime: string | null; data: string }, bytes = Buffer.from(r.data, 'base64');
+    fs.writeFileSync(v.save, bytes);
+    say(`Saved ${path.resolve(v.save)} (${bytes.length} bytes, ${r.mime ?? 'type not given'}). It comes from the target: look at it, do not run it.`);
+  },
   next: offer,
   watch,
   async steer(args) {

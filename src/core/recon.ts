@@ -40,7 +40,7 @@ function attributesFile(): string {
   return attributes;
 }
 /** Git as a reader only: nothing in the repository's own settings gets to run a program, and it never asks for a password. */
-function git(root: SourceRoot, args: string[], o: { input?: string; timeoutMs?: number } = {}): Promise<string> {
+export function git(root: SourceRoot, args: string[], o: { input?: string; timeoutMs?: number } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile('git', ['-c', `core.attributesFile=${attributesFile()}`, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=', '-c', 'log.showSignature=false', '-c', 'protocol.allow=never', ...FUNCTIONS, '-C', root.path, ...args],
       { maxBuffer: 120_000_000, timeout: o.timeoutMs ?? 60_000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_EXTERNAL_DIFF: '' } },

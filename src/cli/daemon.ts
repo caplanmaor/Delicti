@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Callbacks } from '../core/aiPack.js';
 import { Engine } from '../core/engine.js';
+import { looksText } from '../core/httpText.js';
 import { takeLock } from '../core/lock.js';
 import { McpServer, TokenStore } from '../core/mcp.js';
 import { DockerSandbox } from '../core/native/sandbox.js';
@@ -83,6 +84,14 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
       await tester('scope.set', { ...engine.scope, include });
       projects.note(targetOf()); nameProject();
       return info();
+    },
+    /** A picture or another binary body, to look at. Text is left out: it can hold sessions and keys, which stay in Delicti. */
+    body(p: { id: number }) {
+      const r = engine.store.getRequest(p.id);
+      if (!r) throw new Error(`No request ${p.id}`);
+      if (!r.respBody.length) throw new Error(`The reply to request ${p.id} has no body.`);
+      if (looksText(r.respBody, r.mime)) throw new Error(`The reply to request ${p.id} is text. Read it with: call traffic_get id=${p.id}`);
+      return { mime: r.mime, data: r.respBody.toString('base64') };
     },
     /** Looking less up needs nobody. Looking things up again is for a person. */
     async offline() { await tester('recon.setOnline', { on: false }); return info(); },

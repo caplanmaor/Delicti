@@ -77,7 +77,7 @@ const ok = (r: Resp) => r.status !== null && r.status >= 200 && r.status < 300;
  * Fixed comparison rules. A finding is confirmed only when the other user's (or a signed-out)
  * response contains data that belongs to the owner. A matching status code is never enough.
  */
-export function judge(asOwner: Resp, asOther: Resp, signedOut: Resp, ownerMarkers: string[]): Judgement {
+export function judge(asOwner: Resp, asOther: Resp, signedOut: Resp, ownerMarkers: string[], ownerName = ''): Judgement {
   const sim = similarity(asOwner.body, asOther.body);
   const base = { markersFound: [] as string[], similarity: sim };
   if (!ok(asOwner)) {
@@ -87,7 +87,11 @@ export function judge(asOwner: Resp, asOther: Resp, signedOut: Resp, ownerMarker
   const usable = ownerMarkers.filter((m) => m.length >= 3 && ownerText.includes(m));
   const hits = (r: Resp) => { const t = r.body.toString('utf8'); return usable.filter((m) => t.includes(m)); };
 
+  // A user name is often shown to everybody. Seeing it says nothing about the rest of what is in the reply.
+  const bare = (s: string) => s.replace(/^\W+|\W+$/g, '').toLowerCase(), onlyName = (h: string[]) => !!ownerName && h.length > 0 && h.every((m) => bare(m) === bare(ownerName));
+  const nameSeen = (h: string[], who: string): Judgement => ({ ...base, verdict: 'needs_review', markersFound: h, reasons: [`${who} contains only the owner's user name (${h.map((m) => JSON.stringify(m)).join(', ')}), which other users may be meant to see. Set a marker nobody else should see, such as the owner's email or a text only they wrote.`] });
   const anonHits = ok(signedOut) ? hits(signedOut) : [];
+  if (onlyName(anonHits)) return nameSeen(anonHits, 'The signed-out response');
   if (anonHits.length) {
     return { ...base, verdict: 'confirmed', markersFound: anonHits, reasons: [`The signed-out response contains the owner's data: ${anonHits.map((m) => JSON.stringify(m)).join(', ')}.`] };
   }
@@ -98,6 +102,7 @@ export function judge(asOwner: Resp, asOther: Resp, signedOut: Resp, ownerMarker
     return { ...base, verdict: 'enforced', reasons: [`The other user received ${asOther.status ?? 'no response'}.`] };
   }
   const otherHits = hits(asOther);
+  if (onlyName(otherHits)) return nameSeen(otherHits, "The other user's response");
   if (otherHits.length) {
     return { ...base, verdict: 'confirmed', markersFound: otherHits, reasons: [`The other user's response contains the owner's data: ${otherHits.map((m) => JSON.stringify(m)).join(', ')}.`] };
   }
