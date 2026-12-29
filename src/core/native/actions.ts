@@ -273,7 +273,7 @@ export function registerNative(e: Engine) {
       seeds.push(...store.lastCorpus(build.source, p.program));
       const roundId = roundFor(en, actor, ctx.leadId, reason);
       const id = store.addFuzz({ author: actorLabel(actor), source: build.source, buildId: build.id, program: p.program, minutes: p.minutes, leadId: ctx.leadId, roundId });
-      const work = en.compute(`fuzzing ${p.program}`, p.minutes + TRIAGE_MINUTES, async (signal, limits) => {
+      const work = en.compute(`fuzzing ${id}`, p.minutes + TRIAGE_MINUTES, async (signal, limits) => {
         if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
         const r = await sandbox().fuzz(image, prog, seeds, seconds, limits, signal, (s) => { if (!signal.aborted) { store.fuzzStats(id, s); en.changed('native'); } }, dictionaryFor(en, build.source, ctx.leadId));
         if (signal.aborted) throw new BlockedError('It was stopped.');
@@ -407,6 +407,23 @@ export function registerNative(e: Engine) {
       en.changed('findings', 'access', 'leads');
       return {};
     },
+  });
+
+  e.define({
+    name: 'native.stop', tool: 'native', effect: 'draft', hidden: noSource,
+    schema: z.object({ fuzzId: z.number().int().optional(), buildId: z.number().int().optional() }),
+    description: 'Stop one fuzzing run or one build, such as a run that no longer reaches anything new. What a stopped run found is lost, so let one with crashes end by itself.',
+    run: (en, p) => {
+      if ((p.fuzzId === undefined) === (p.buildId === undefined)) throw new Error('Name one: fuzzId or buildId.');
+      const what = p.fuzzId !== undefined ? `fuzzing ${p.fuzzId}` : `build ${p.buildId}`;
+      if (!en.stopJob(what)) throw new Error(`${what[0].toUpperCase()}${what.slice(1)} is not running.`);
+      return { detail: what };
+    },
+  });
+  e.define({
+    name: 'native.limits', tool: 'native', effect: 'read', hidden: noSource, schema: z.object({}),
+    description: 'What building and running code may use in this project, and how many minutes were used so far.',
+    run: (en) => ({ result: { ...en.nativeLimits, usedMinutes: Math.round(en.store.kvGet('native.usedMinutes', 0) * 10) / 10, lookUpOnline: en.store.kvGet('recon.online', true) } }),
   });
 
   e.define({

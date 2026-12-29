@@ -56,7 +56,7 @@ C and C++ code (needs Docker)
   replay <program> <input file>     run one input in clean containers and see whether it crashes every time
   measure <program> <ordinary input> <other inputs>   how long each takes and how much memory it needs. A small input
                          that uses up either is recorded
-  fuzz <program>         look for inputs that crash it      --minutes 5  --seeds <file or folder, in the source or your own>
+  fuzz <program>         look for inputs that crash it      --minutes 5  --seeds <file or folder, in the source or your own>  --stop <run>
   research               the areas of the code picked for research, what was tried on each, and what is left
   research <area>        every round on one area
   area "<title>" --at src/parser.c:parse   add one    --reach <how input gets there>  --priority high|medium|low
@@ -611,7 +611,8 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     say(r.note);
   },
   async fuzz(args) {
-    const { values: v, positionals: [program] } = parse(args, { minutes: { type: 'string' }, seeds: { type: 'string', multiple: true }, build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' } });
+    const { values: v, positionals: [program] } = parse(args, { minutes: { type: 'string' }, seeds: { type: 'string', multiple: true }, build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' }, stop: { type: 'string' } });
+    if (v.stop !== undefined) { need(await c.call('native_stop', { fuzzId: int(v.stop, '--stop'), reason: v.reason ?? 'Stopped by hand' })); say(`Run ${v.stop} is stopped.`); return; }
     if (!program) throw new UsageError('fuzz <program> --minutes 5 --seeds tests/data');
     const minutes = v.minutes ? Number(v.minutes) : 5;
     if (!(minutes >= 0.1 && minutes <= 60)) throw new UsageError('--minutes has to be from 0.1 to 60.');

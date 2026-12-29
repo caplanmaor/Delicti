@@ -38,6 +38,8 @@ The build runs in a container, on a copy of your source without its secret files
 
 `fuzz` runs a test program on many changed inputs, starting from the examples you give it, with no network. It then replays what it found and counts crashes with the same cause once. Run it again to go on from where it stopped. Finding nothing is not proof that there is nothing: look at how many places in the code it reached.
 
+`delicti fuzz --stop <run>` ends a run early.
+
 When it ends, it lists the functions it got only partly through, the lines it never reached and the functions that never ran.
 
 ### Research

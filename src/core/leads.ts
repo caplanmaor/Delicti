@@ -120,6 +120,14 @@ export function endpointKeys(store: Store, scope: Scope) {
  * The research map: in-scope endpoints seen in traffic and the leads on each.
  * An endpoint with no lead is listed too, so what nobody has looked at is as visible as what was tested.
  */
+/** How far an area of the code got, in the words the map uses for every lead. A finding on it says more, so that stays. */
+export function areaStatus(had: LeadStatus, a: { state: string; ran: { fuzzRuns: number; replays: number } }): LeadStatus {
+  if (had === 'confirmed' || had === 'needs_review') return had;
+  if (a.state === 'fuzzing' || a.state === 'working') return 'active';
+  if (a.state === 'not started') return 'idea';
+  return a.state === 'closed' ? (a.ran.fuzzRuns || a.ran.replays ? 'dead_end' : 'dropped') : 'tested';
+}
+
 export function graphOf(store: Store, scope: Scope): GraphView {
   const { counts, many, fold } = endpointKeys(store, scope);
   const byPath = new Map<string, EndpointView>();

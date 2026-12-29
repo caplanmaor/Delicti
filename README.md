@@ -54,6 +54,8 @@ To see it in action, start the vulnerable practice apps with `node scripts/vuln-
 
 > Test http://127.0.0.1:4020. Accounts: alice / alice-pass-1 and bob / bob-pass-2.
 
+For C and C++ code, add the source folder instead of a target. The Code tab then shows each area the agent works on, how much of it was reached, what is running and what was learned in each round. You approve the first build, and nothing runs outside a sealed container.
+
 ## Before you point it at something real
 
 Only test systems you have permission to test. The agent stays inside the scope you set and has request and spend limits, but it doesn't ask before each request, including ones that change data. It holds back changes to records it didn't create, unless they are a test user's own or you allow it in Settings, but it can't recognize every such request (GraphQL changes, for example). You can also turn on approvals in Settings.

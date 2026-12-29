@@ -53,7 +53,7 @@ export function SettingsView(_p: ViewProps) {
       </Pane>
 
       <Pane title="Source code">
-        <p className="muted small">Code the agent may read while it tests: it can list, read and search these folders, but not change them or run anything in them. Files that hold secrets, such as .env and keys, are never shown to it. You can also drop a folder anywhere on the window.</p>
+        <p className="muted small">Code the agent may read while it tests: it can list, read and search these folders, but not change them. C and C++ code it can build and run only as a copy, in a sealed container, after you approve the first build. Files that hold secrets, such as .env and keys, are never shown to it. You can also drop a folder anywhere on the window.</p>
         {sources?.map((s) => (
           <div key={s.name} className="row" style={{ alignItems: 'center' }}>
             <b>{s.name}</b><span className="muted small grow">{s.missing ? 'folder not found' : `${s.files} file${s.files === 1 ? '' : 's'}`}{s.origin ? ` \u00b7 ${s.origin}` : ''}</span>
@@ -97,6 +97,8 @@ export function SettingsView(_p: ViewProps) {
           {task && <span className="muted small">Used so far: {task.used.requests} requests, ${task.used.spendUsd.toFixed(4)}</span>}
         </div>
       </Pane>
+
+      {!!sources?.length && <NativeSettings />}
 
       <Pane title="Built-in agent">
         <p className="muted small">Uses your own key for OpenRouter or the Claude API, kept in the operating system credential store. Cookies, tokens and authorization headers are replaced with placeholders before anything goes to a model; other content of requests and responses, which may include personal data, is sent as it is.</p>
@@ -160,6 +162,26 @@ export function SettingsView(_p: ViewProps) {
         <button className="btn" onClick={() => act('project.setPassthrough', { hosts: lines(pass) }).then(ok('Saved. The proxy restarted.')).catch(() => {})}>Save passthrough hosts</button>
       </Pane>
     </div>
+  );
+}
+
+const NATIVE: [string, string, number][] = [['totalMinutes', 'Minutes in all, for this project', 10], ['buildMinutes', 'Minutes for one build', 1], ['replaySeconds', 'Seconds for one input', 1], ['memoryMb', 'Memory, MB', 128], ['cpus', 'Processors', 0.5], ['parallel', 'At the same time', 1]];
+/** What building and fuzzing may use, and whether public projects are looked up. */
+function NativeSettings() {
+  const [now] = useLive<any>(() => act('native.limits'), ['settings', 'native']);
+  const [edit, setEdit] = useState<Record<string, string>>({});
+  if (!now) return null;
+  const save = () => act('native.setLimits', Object.fromEntries(Object.entries(edit).map(([k, v]) => [k, Number(v)]))).then(() => { setEdit({}); toast('Limits saved'); }).catch(() => {});
+  return (
+    <Pane title="Building and fuzzing code">
+      <p className="muted small">Builds, fuzzing and replays run in containers without access to your files. The network is only on while building, and only for package sites and the project's host. Docker has to be running.</p>
+      <div className="row nlimits">{NATIVE.map(([k, label, step]) => <label key={k}>{label}<input type="number" min={step} step={step} value={edit[k] ?? now[k]} onChange={(e) => setEdit({ ...edit, [k]: e.target.value })} /></label>)}</div>
+      <div className="row">
+        <button className="btn primary" disabled={!Object.keys(edit).length} onClick={save}>Save limits</button>
+        <span className="muted small">Used so far: {now.usedMinutes} of {now.totalMinutes} minutes</span>
+      </div>
+      <label className="check"><input type="checkbox" checked={now.lookUpOnline} onChange={(e) => act('recon.setOnline', { on: e.target.checked }).catch(() => {})} /> Look up reports and advisories of public projects on GitHub and OSV. Private projects are never looked up.</label>
+    </Pane>
   );
 }
 

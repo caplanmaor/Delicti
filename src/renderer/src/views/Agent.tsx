@@ -12,7 +12,7 @@ const REF = /\b(request|req|tab|finding|lead|attack)\s+#?(\d+)\b/gi;
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 interface ChatItem { id: number; ts: number; role: 'tester' | 'agent' | 'action' | 'note'; text: string; action?: any }
-interface Step { key: number; who: string; ts: number; text: string; actions: ChatItem[] }
+interface Step { key: number; who: string; ts: number; text: string; actions: ChatItem[]; /** Said to an agent from outside that has not picked it up yet. */ waits?: boolean }
 
 /** What agents connected from outside did, from the action log, as steps like the built-in agent's. Reads are left out. */
 function outsideSteps(log: any[], builtIn: string): Step[] {
@@ -97,7 +97,9 @@ export function AgentView({ go, nav }: ViewProps) {
   const [waiting, setWaiting] = useState(0);
   const end = useRef<HTMLDivElement>(null);
   const [log] = useLive<any[]>(() => act('history.list', { author: 'agent', limit: 400 }), ['history', 'traffic', 'leads', 'findings', 'sender', 'bulk', 'access', 'approvals']);
-  const steps = useMemo(() => [...toSteps(chat ?? []), ...outsideSteps(log ?? [], 'built-in')].sort((a, b) => a.ts - b.ts), [chat, log]);
+  const [said] = useLive<{ id: number; said: string; on: string; heard: boolean }[]>(() => act('task.said'), ['task']);
+  const steps = useMemo(() => [...toSteps(chat ?? []), ...outsideSteps(log ?? [], 'built-in'),
+    ...(said ?? []).map((s): Step => ({ key: -1e9 - s.id, who: 'You', ts: Date.parse(s.on), text: s.said, actions: [], waits: !s.heard }))].sort((a, b) => a.ts - b.ts), [chat, log, said]);
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [steps.length, steps.at(-1)?.actions.length]);
 
   // The agent's latest closing message is its conclusion so far. Until it has finished a turn, there is none.
@@ -132,7 +134,13 @@ export function AgentView({ go, nav }: ViewProps) {
   const [sources] = useLive<any[]>(() => act('source.list'), ['source']);
   const [scopeNow] = useLive<any>(() => act('scope.get'), ['scope']);
   const codeOnly = !!sources?.length && !scopeNow?.scope.include.length;
-  const say = (t: string) => { if (t.trim()) void app('agent.say', t.trim()); };
+  // What the tester says goes to the agent that is at work: the built-in one, or one connected from outside, which gets it with its next step.
+  const outside = useOutsideAgent();
+  const say = (t: string) => {
+    if (!t.trim()) return;
+    if (settings?.running || (settings?.hasKey && !outside)) { void app('agent.say', t.trim()); return; }
+    act('task.steer', { text: t.trim() }).then(() => toast(outside ? 'Passed on. The agent gets it with its next step.' : 'Kept for your agent. It gets this when it next works on this project. To use the built-in agent, add a model key in Settings.')).catch(() => {});
+  };
   const [ask, setAsk] = useState<{ text: string; targets: ReturnType<typeof targetsIn>; repos: string[] } | null>(null);
   const [cloning, setCloning] = useState(false);
   const send = async () => {
@@ -157,7 +165,6 @@ export function AgentView({ go, nav }: ViewProps) {
   };
   const openRef = (ref: any) => go(ref.kind === 'request' ? { tool: 'traffic', requestId: ref.id } : ref.kind === 'tab' ? { tool: 'sender', tabId: ref.id } : { tool: 'access', findingId: ref.id });
 
-  const outside = useOutsideAgent();
   const working = !!settings?.running || (outside && !task?.takenOver);
   const state = working ? ['working', 'Working'] : task?.takenOver ? ['waiting', 'Paused'] : waiting ? ['waiting', 'Waiting for you'] : ['idle', 'Idle'];
   const TILES: [Filter, string][] = [['confirmed', 'Confirmed'], ['active', 'Open'], ['dead', 'Dead ends'], ['untested', 'Untested']];
@@ -204,8 +211,8 @@ export function AgentView({ go, nav }: ViewProps) {
             <div className="empty">
               {codeOnly ? <>
                 <p><b>Ask the agent to review the code.</b> It reads the source you added, finds where checks are missing or weak, and puts each one on the map as a lead with its file and line.</p>
-                <p>It can read the code but cannot change or run it. Add a running copy as a target and it will test those leads for real. Anything you type here goes to the model.</p>
-                <p><button className="btn primary" onClick={() => say('Review the source code for security problems and add each one to the map as a lead.')}>Review the code</button></p>
+                <p>C and C++ code it can also build and fuzz, on a copy in a sealed container. You approve the first build. For a web app, add a running copy as a target and it will test those leads for real. Anything you type here goes to the model.</p>
+                <p><button className="btn primary" onClick={() => say('Review the source code for security problems and add each one to the map as a lead. For C or C++ code, call research_guide first and follow it.')}>Review the code</button></p>
               </> : <>
                 <p><b>Tell the agent what to test.</b> It maps the target, tests it and proves what it finds on its own, inside the scope and limits you set.</p>
                 <p>If the app has a login, give it two test accounts so it can check what one user can reach of another's. Anything you type here goes to the model.</p>
@@ -226,6 +233,7 @@ export function AgentView({ go, nav }: ViewProps) {
                     ? <span className="stitle open" onClick={(e) => { if ((e.target as HTMLElement).closest('a')) e.stopPropagation(); }}>{linked(firstLine(s.text).replace(/[:.]$/, ''))}</span>
                     : <span className="stitle" title={d.title}>{d.title}</span>}
                   {s.who !== 'Agent' && <span className="who" title={s.who === 'You' || s.who === 'Delicti' ? undefined : `${s.who}, an agent connected from outside`}>{s.who}</span>}
+                  {s.waits && <span className="who" title="The agent gets this with its next step">not read yet</span>}
                   <span className="meta mono">{d.meta}</span>
                 </button>
                 {isOpen && (
@@ -255,7 +263,7 @@ export function AgentView({ go, nav }: ViewProps) {
               <div className="ask-head"><b>{ask.targets.length ? `Are you allowed to test ${ask.targets.map((t) => t.label).join(' and ')}?` : `Clone ${ask.repos.map((r) => r.replace('https://github.com/', '')).join(' and ')} for the agent to read?`}</b></div>
               <div className="what">
                 {ask.targets.length > 0 && <>It is not in scope yet. The agent sends real requests, only to targets in scope, and cannot add one itself. </>}
-                {ask.repos.length > 0 && <>{ask.targets.length ? `${ask.repos.map((r) => r.replace('https://github.com/', '')).join(', ')} will be cloned too. ` : ''}The agent can read the code. It cannot change it or run it.</>}
+                {ask.repos.length > 0 && <>{ask.targets.length ? `${ask.repos.map((r) => r.replace('https://github.com/', '')).join(', ')} will be cloned too. ` : ''}The agent can read the code. It cannot change it, and only builds a copy of it in a sealed container after you approve.</>}
               </div>
               <div className="btns">
                 <button className="btn primary" disabled={cloning} onClick={() => void allow()}>{cloning ? 'Cloning\u2026' : ask.targets.length ? 'Yes, add to scope and start' : 'Clone and start'}</button>
@@ -266,6 +274,7 @@ export function AgentView({ go, nav }: ViewProps) {
           )}
           <Waiting go={go} running={!!settings?.running} auto={(task?.mode ?? 'auto') === 'auto'} onCount={setWaiting} />
           </div>
+          {steps.length > 0 && !waiting && !ask && <NextSteps say={say} />}
           <div className="composer">
             <label htmlFor="goal" className="sr">Message the agent</label>
             <textarea id="goal" rows={2} value={text} placeholder={chat?.length ? 'Goal, question or correction' : codeOnly ? 'What should it look for in the code?' : 'What should it test? Add the URL and test accounts'} onChange={(e) => setText(e.target.value)}
@@ -280,6 +289,29 @@ export function AgentView({ go, nav }: ViewProps) {
       </section>
       )}
       <ResearchMap go={go} focus={focus} onFocus={setFocus} say={say} filter={filter} setFilter={setFilter} />
+    </div>
+  );
+}
+
+interface Move { what: string; why: string; how: string }
+/** What Delicti would go on with, worked out from what was done and measured. A click hands it to the agent. */
+function NextSteps({ say }: { say: (t: string) => void }) {
+  const [next, again] = useLive<{ moves: Move[]; againInMs?: number }>(() => act('task.next'), ['leads', 'findings', 'source', 'scope', 'task']);
+  useEffect(() => { if (!next?.againInMs) return; const t = setTimeout(again, next.againInMs + 50); return () => clearTimeout(t); }, [next]);
+  const [shut, setShut] = useState(() => localStorage.getItem('delicti.nextShut') === '1');
+  const fold = () => { localStorage.setItem('delicti.nextShut', shut ? '0' : '1'); setShut(!shut); };
+  // What was handed over is not offered again while the window is open.
+  const [given, setGiven] = useState<string[]>([]);
+  const moves = (next?.moves ?? []).filter((m) => !given.includes(m.what));
+  if (!moves.length) return null;
+  return (
+    <div className="nexts">
+      <button className="next-head" aria-expanded={!shut} onClick={fold}><Icon name={shut ? 'right' : 'down'} size={13} />What next?{shut && <span className="muted ellipsis">{moves[0].what}</span>}</button>
+      {!shut && moves.slice(0, 3).map((m) => (
+        <button key={m.what} className="next" title={`${m.why}\nClick to hand this to the agent.`} onClick={() => { setGiven([...given, m.what]); say(`${m.what}. ${m.why} (${m.how})`); }}>
+          <span className="gtx"><span className="t1">{m.what}</span><span className="t2">{m.why}</span></span><Icon name="play" size={13} />
+        </button>
+      ))}
     </div>
   );
 }

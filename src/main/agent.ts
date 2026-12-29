@@ -334,6 +334,14 @@ function activityOf(action: string, a: Record<string, unknown>): string {
     case 'bulk.results': return 'Reading Bulk Sender results';
     case 'findings.list': case 'findings.get': return 'Reading findings';
     case 'access.candidates': case 'access.identities': case 'access.lastRun': return 'Checking the Access Tester';
+    case 'research.guide': return 'Reading how to research code';
+    case 'research.map': case 'research.show': return 'Looking through the code areas';
+    case 'research.brief': return `Getting the briefing for area ${s(a.id)}`;
+    case 'recon.show': case 'recon.promises': return 'Reading what is known about the project';
+    case 'native.builds': return 'Waiting for the build';
+    case 'native.fuzzing': return 'Following the fuzzing';
+    case 'native.crashes': return 'Reading a crash';
+    case 'task.next': return 'Choosing what to do next';
     case 'decoder.transform': case 'decoder.peel': case 'decoder.makeJwt': return 'Working on a token';
     default: return '';
   }

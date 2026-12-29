@@ -110,6 +110,15 @@ async function main() {
       fs.writeFileSync(r.filePath, String(markdown), 'utf8');
       return r.filePath;
     },
+    /** Saves the input that made a test program crash, to attach to a report or to run by hand. */
+    'crash.save': async (id: number) => {
+      const c = engine.store.getCrash(Number(id));
+      if (!c) return null;
+      const r = await dialog.showSaveDialog(win!, { title: 'Save the input that crashes it', defaultPath: `crash-${c.id}.bin` });
+      if (r.canceled || !r.filePath) return null;
+      fs.writeFileSync(r.filePath, engine.store.crashInput(c.id));
+      return r.filePath;
+    },
     'source.pick': async () => {
       const r = await dialog.showOpenDialog(win!, { title: 'Source code for the agent to read', properties: ['openDirectory'] });
       if (r.canceled || !r.filePaths[0]) return null;

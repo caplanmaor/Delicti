@@ -697,3 +697,31 @@ input[type='checkbox'], input[type='radio'] { height: auto; flex: none; }
 .tile { padding-inline: 8px; }
 @media (max-width: 1100px) { .tile { padding-inline: 6px; } .tile .tl { font-size: 11px; letter-spacing: -.01em; } }
 @media (max-height: 720px) { .sofar-line { display: none; } .asks .ask { padding: 9px 12px; gap: 6px; } .asks .ask .what { max-height: 76px; } .composer textarea { min-height: 36px; } }
+
+/* Research on C and C++ code */
+.running { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.running .run { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 13px; }
+.running .run > .adot { flex: none; } .running .run > svg { flex: none; color: var(--err); } .running .run .grow { min-width: 0; overflow-wrap: anywhere; } .running .run .btn { flex: none; }
+.running .run.failed { border-color: var(--err-line); }
+.buildlog { margin: 0; padding: 10px 12px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.rbar { display: inline-block; flex: none; width: 56px; height: 5px; border-radius: 3px; background: var(--hover); overflow: hidden; } .rbar > span { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.rbar.wide { display: block; width: 100%; margin: 6px 0; }
+.reach { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.t code.where { display: block; margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+.codefiles { margin-top: 10px; } .codefiles .filelist { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 12px; max-height: 220px; overflow: auto; font-size: 12px; color: var(--text2); }
+.facts { display: flex; flex-wrap: wrap; gap: 10px 32px; margin: 0; font-size: 13px; } .facts dt { font-size: 11.5px; color: var(--muted); } .facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.tagrow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.callout.warnish svg { color: var(--warn); }
+.rounds { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; font-size: 13px; }
+.rounds li { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; border-top: 1px solid var(--rule); }
+.rounds .rhead { display: flex; align-items: baseline; gap: 10px; } .rounds .rhead b { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; } .rounds .rhead .chip, .rounds .rhead .mono { flex: none; }
+.rpart { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; color: var(--text2); } .rpart > div { overflow-wrap: anywhere; white-space: pre-wrap; max-width: 86ch; }
+.same { display: flex; align-items: flex-start; gap: 12px; } .same p { flex: 1; min-width: 0; } .same .btn { flex: none; }
+.nexts { display: flex; flex-direction: column; gap: 4px; flex: none; }
+.next-head { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 0; border: 0; background: none; color: var(--muted); font-size: 12px; font-weight: 600; text-align: left; } .next-head:hover { color: var(--text); } .next-head .ellipsis { font-weight: 400; }
+.next { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); color: var(--text); text-align: left; font-size: 12.5px; line-height: 17px; }
+.next:hover { border-color: var(--accent); } .next svg { flex: none; color: var(--faint); } .next:hover svg { color: var(--accent-ink); }
+.next .gtx { flex: 1; min-width: 0; } .next .t1, .next .t2 { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .next .t1 { font-weight: 550; } .next .t2 { color: var(--muted); font-size: 11.5px; }
+.settings .nlimits { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+/* Long enough to read the question, or on a line of its own */
+.inline-form:has(> .wideq) { flex-wrap: wrap; } .wideq { min-width: min(100%, 280px); }

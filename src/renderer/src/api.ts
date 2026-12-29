@@ -97,14 +97,14 @@ export function reposIn(text: string): string[] {
 export async function addSource(from: string | File): Promise<boolean> {
   const r = typeof from === 'string' ? await app('source.clone', from) : await app('source.addPath', window.delicti.pathOf(from));
   if (r?.status !== 'ok') { toast(r?.message ?? 'Could not add that source.'); return false; }
-  toast(`The agent can now read ${r.result.name}. It cannot change or run it.`);
+  toast(`The agent can now read ${r.result.name}. It cannot change it.`);
   return true;
 }
 export async function pickSource(): Promise<boolean> {
   const r = await app('source.pick');
   if (!r) return false;
   if (r.status !== 'ok') { toast(r.message ?? 'Could not add that folder.'); return false; }
-  toast(`The agent can now read ${r.result.name}. It cannot change or run it.`);
+  toast(`The agent can now read ${r.result.name}. It cannot change it.`);
   return true;
 }
 
@@ -121,7 +121,7 @@ export const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour12
 export const isAgent = (author: string) => author.startsWith('agent:');
 /** A host as the tester thinks of it: with its port unless that is the usual one, so two local targets stay apart. */
 export const hostOf = (r: { host: string; port?: number; scheme?: string }) => (!r.port || r.port === (r.scheme === 'http' ? 80 : 443) || (!r.scheme && (r.port === 80 || r.port === 443)) ? r.host : `${r.host}:${r.port}`);
-const TOOL_NAMES: Record<string, string> = { sender: 'Request Sender', bulk: 'Bulk Sender', access: 'Access Tester', leads: 'Lead', findings: 'Finding', scope: 'Scope', task: 'Agent', traffic: 'Traffic', rules: 'Rule', intercept: 'Intercept', proxy: 'Proxy', browser: 'Browser', source: 'Source code', project: 'Project', history: 'History', approvals: 'Approval', decoder: 'Decoder', compare: 'Compare', sitemap: 'Site Map' };
+const TOOL_NAMES: Record<string, string> = { sender: 'Request Sender', bulk: 'Bulk Sender', access: 'Access Tester', leads: 'Lead', findings: 'Finding', scope: 'Scope', task: 'Agent', traffic: 'Traffic', rules: 'Rule', intercept: 'Intercept', proxy: 'Proxy', browser: 'Browser', source: 'Source code', native: 'Code testing', research: 'Code research', notes: 'Notes', recon: 'Past problems', project: 'Project', history: 'History', approvals: 'Approval', decoder: 'Decoder', compare: 'Compare', sitemap: 'Site Map' };
 const ACTION_NAMES: Record<string, string> = {
   'sender.send': 'Sent a request', 'sender.request': 'Sent a request', 'websocket.exchange': 'Talked over a WebSocket', 'access.saveSignIn': 'Saved how a test user signs in', 'access.signIn': 'Signed a test user in again', 'findings.proveStored': 'Proved stored input', 'callbacks.new': 'Made a callback address', 'callbacks.remove': 'Removed a callback address', 'findings.proveCallback': 'Proved the target contacts a given address', 'findings.proveLeak': 'Proved an assistant leaks data', 'findings.provePromptLeak': 'Proved hidden instructions can be read', 'findings.retest': 'Retested a finding', 'findings.proveRedirect': 'Proved an open redirect', 'sender.createTab': 'Opened a Request Sender tab', 'sender.updateTab': 'Edited a request', 'sender.closeTab': 'Closed a Request Sender tab', 'sender.setPins': 'Pinned fields',
   'bulk.save': 'Set up a Bulk Sender run', 'bulk.run': 'Ran Bulk Sender', 'bulk.stop': 'Stopped Bulk Sender', 'bulk.remove': 'Removed a Bulk Sender run',
@@ -129,7 +129,9 @@ const ACTION_NAMES: Record<string, string> = {
   'leads.add': 'Added a lead', 'leads.update': 'Updated a lead', 'leads.stop': 'Stopped a lead', 'leads.reopen': 'Reopened a lead', 'leads.remove': 'Removed a lead', 'leads.credit': 'Counted requests for a lead', 'leads.link': 'Linked two leads', 'leads.attachFinding': 'Put a finding on a lead', 'leads.moveUp': 'Moved a lead',
   'findings.proveReflection': 'Proved reflected input', 'findings.proveExposure': 'Proved an exposure', 'findings.confirmByHand': 'Confirmed by hand', 'findings.withdraw': 'Took back a confirmation', 'findings.setOpinion': 'Added an opinion',
   'scope.set': 'Changed the scope', 'scope.setSensitive': 'Changed sensitive endpoints', 'task.setMode': 'Changed how the agent works', 'task.setLimits': 'Changed the limits', 'task.setDepth': 'Changed the depth', 'task.setConfirmChanges': 'Changed asking before changes', 'task.setChangeOthers': 'Changed what agents may change', 'task.takeOver': 'Took over', 'task.handBack': 'Handed back',
-  'project.confirmPermission': 'Confirmed permission to test', 'project.setPassthrough': 'Changed hosts left alone', 'browser.open': 'Opened a browser', 'source.add': 'Added source code', 'source.remove': 'Removed source code', 'approvals.decide': 'Answered an approval', 'history.undo': 'Undid a change',
+  'project.confirmPermission': 'Confirmed permission to test', 'project.setPassthrough': 'Changed hosts left alone', 'browser.open': 'Opened a browser', 'source.add': 'Added source code', 'source.remove': 'Removed source code', 'approvals.decide': 'Answered an approval',
+  'native.build': 'Built the code', 'native.fuzz': 'Started fuzzing', 'native.replay': 'Replayed an input', 'native.measure': 'Measured time and memory', 'native.stop': 'Stopped a run', 'native.sameCause': 'Grouped crashes', 'native.split': 'Took a crash out of a group', 'native.review': 'Reviewed a crash', 'native.setLimits': 'Changed the limits for code',
+  'research.add': 'Added a code area', 'research.dig': 'Started a round', 'research.end': 'Ended a round', 'research.looked': 'Looked at files', 'recon.run': 'Gathered past problems', 'recon.setOnline': 'Changed looking things up', 'notes.add': 'Noted something learned', 'findings.proveWithheld': 'Proved withheld data', 'access.compare': 'Compared users', 'task.steer': 'Told the agent something', 'history.undo': 'Undid a change',
 };
 /** An action as the tester would say it. The internal name stays available as a tooltip. */
 export const actionLabel = (name: string) => ACTION_NAMES[name] ?? (() => { const [tool, verb = ''] = name.split('.'); return `${TOOL_NAMES[tool] ?? tool}: ${verb.replace(/([A-Z])/g, ' $1').toLowerCase()}`; })();

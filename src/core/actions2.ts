@@ -3,7 +3,8 @@ import type { Engine } from './engine.js';
 import { actorLabel, BlockedError, type BulkAttack, type BulkResult } from './types.js';
 import { looksText, parseRequest, prepareRaw, urlOf } from './httpText.js';
 import { groupResults, MARK, plan, positions } from './bulk.js';
-import { graphOf, isWithin, normalizeEndpoint, viewLeads } from './leads.js';
+import { areasOf } from './native/research.js';
+import { areaStatus, graphOf, isWithin, normalizeEndpoint, viewLeads } from './leads.js';
 import { inScope } from './scope.js';
 import { closeArea } from './native/research.js';
 import { CHECKS, conditionsOf, coverageOf, unfinishedWork } from './coverage.js';
@@ -239,7 +240,11 @@ export function registerMoreActions(e: Engine) {
   e.define({
     name: 'leads.graph', tool: 'agent', effect: 'read', schema: none,
     description: 'The research map by endpoint: every in-scope endpoint seen in traffic, the leads on each, and which endpoints nobody has tested.',
-    run: (e) => ({ result: { ...graphOf(e.store, e.scope), links: e.store.kvGet('leads.links', []) } }),
+    run: (e) => {
+      const g = graphOf(e.store, e.scope), areas = new Map(areasOf(e).map((a) => [a.id, a]));
+      const leads = g.leads.map((l) => { const a = areas.get(l.id); return a ? { ...l, status: areaStatus(l.status, a), area: { source: a.source, file: a.file, fn: a.fn, state: a.state, rounds: a.rounds, minutes: a.ran.minutes, inputs: a.ran.inputs, replays: a.ran.replays, reached: a.reached && { covered: a.reached.covered, total: a.reached.total }, again: a.again.length > 0 } } : l; });
+      return { result: { ...g, leads, links: e.store.kvGet('leads.links', []) } };
+    },
   });
   // The window asks again on every recorded request. On a large project that would keep the app busy, so it gets the last answer for a while:
   // twenty times as long as working it out took. Agents always get a fresh one.

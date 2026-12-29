@@ -13,7 +13,7 @@ export async function exportReport(ids: number[] | undefined, name: string) {
 }
 
 const RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-const KIND: Record<string, string> = { idor: 'Access control', stored: 'Stored input', exposure: 'Exposure', reflection: 'Reflected input', redirect: 'Open redirect', 'by-hand': 'Checked by hand', callback: 'Callback', leak: 'Data leak', 'prompt-leak': 'Prompt leak' };
+const KIND: Record<string, string> = { crash: 'Crash', idor: 'Access control', stored: 'Stored input', exposure: 'Exposure', reflection: 'Reflected input', redirect: 'Open redirect', 'by-hand': 'Checked by hand', callback: 'Callback', leak: 'Data leak', 'prompt-leak': 'Prompt leak' };
 /** The title without the request it was found on: the page shows that on its own line. */
 const headingOf = (f: any) => String(f.title).replace(/: [A-Z]+ \S+$/, '') || f.title;
 const statusOf = (f: any) => (f.kind === 'by-hand' ? 'byhand' : f.status);
@@ -93,6 +93,25 @@ function CrashReview({ id, back }: { id: number; back: () => void }) {
   );
 }
 
+/** What crashed it and in what, with a way to get the input out. */
+function CrashFacts({ id }: { id: number }) {
+  const [c] = useLive<any>(() => act('native.crashes', { id }), ['findings'], [id]);
+  if (!c) return null;
+  const save = () => app('crash.save', id).then((where) => { if (where) toast(`Saved to ${where}`); }).catch((e) => toast(String(e.message ?? e)));
+  return (
+    <section className="fcard">
+      <h3>How to see it again</h3>
+      <dl className="facts">
+        <div><dt>Test program</dt><dd><code>{c.program}</code> of build {c.buildId}</dd></div>
+        <div><dt>Input</dt><dd>{c.inputLength.toLocaleString('en')} byte{c.inputLength === 1 ? '' : 's'}</dd></div>
+        <div><dt>Clean runs</dt><dd>{c.runs}</dd></div>
+        {c.at && <div><dt>Place</dt><dd><code>{String(c.at.file).replace(/^\/src\//, '')}:{c.at.line}</code></dd></div>}
+      </dl>
+      <div className="btns"><button className="btn" onClick={save}><Icon name="export" size={14} />Save the input</button></div>
+    </section>
+  );
+}
+
 type Tab = 'overview' | 'evidence' | 'raw' | 'notes';
 
 export function FindingView({ id, back, go }: { id: number; back: () => void; go: ViewProps['go'] }) {
@@ -167,9 +186,10 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
           {f.evidence.sameCause?.length > 0 && (
             <section className="fcard">
               <h3>Also covers, according to the agent</h3>
-              {f.evidence.sameCause.map((s: any) => <p key={s.crashId}><b>{s.title}</b> (crash {s.crashId}). {s.why} {s.checked}</p>)}
+              {f.evidence.sameCause.map((s: any) => <div key={s.crashId} className="same"><p><b>{s.title}</b> (crash {s.crashId}). {s.why} <span className="muted">{s.checked}</span></p><button className="btn small" title="Make it a finding of its own again" onClick={() => act('native.split', { crashId: s.crashId }).then((r) => toast(`It is finding ${r.findingId} now.`)).catch(() => {})}>Take out</button></div>)}
             </section>
           )}
+          {f.kind === 'crash' && f.evidence.crashId && <CrashFacts id={f.evidence.crashId} />}
           {f.kind === 'crash' && f.status === 'needs_review' && <CrashReview id={id} back={back} />}
           {f.agentOpinion && (
             <section className="fcard opinion">

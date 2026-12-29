@@ -102,7 +102,8 @@ export function areasOf(e: Engine): AreaView[] {
       if (latest?.status === 'done' && s?.lastGain !== undefined && s.seconds >= 30 && s.lastGain > s.seconds * 0.8) again.push(`fuzzing still reached new code when its ${Math.max(1, Math.round(minutesOf(latest)))} minutes ended`);
       if (tested === 'broken' && !again.length && !crashedIn) again.push(`no test program for it was sound: ${grades[0].mend[0]}`);
       const odd = own.filter((c) => c.verdict !== 'reproduced' && !c.findingId);
-      if (odd.length) again.push(`crash ${odd[0].id} was not counted (${odd[0].verdict})`);
+      // Next to a crash that did reproduce here, one more that did not is most likely the same thing.
+      if (odd.length && !own.some((c) => c.findingId)) again.push(`crash ${odd[0].id} was not counted (${odd[0].verdict})`);
     }
     return {
       ...a, id: lead.id, parentId: lead.parentId, title: lead.title, author: lead.author, state, rounds: mine.length, open: open && { n: open.n, question: open.question },

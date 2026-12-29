@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { act, isAgent, useLive, type Nav } from '../api';
 import { Address, Severity, Status, Verdict, severityOf } from './shared';
+import { AreaDetail, CodeView, areaLook, type AreaInfo } from './Code';
 import { exportReport } from './Findings';
 import { Icon, IconButton } from '../icons';
 
 interface Lead {
   id: number; parentId: number | null; kind: 'area' | 'lead' | 'group'; title: string; note: string; author: string; stopReason: string | null; claim: string | null;
   endpoint: string | null; status: string; requests: number; actions: number; confirmed: number; byHand?: number; needsReview: number; lastTs: number; ts: number;
+  /** Set when the lead is a part of the code. */
+  area?: AreaInfo;
 }
 interface Endpoint { path: string; seen: number; requests: number; firstRequestId: number | null; leadIds: number[]; ai?: boolean }
 interface Graph { leads: Lead[]; endpoints: Endpoint[]; links: { a: number; b: number; note: string }[] }
@@ -20,6 +23,7 @@ export const FILTERS: [Filter, string][] = [['all', 'All'], ['confirmed', 'Confi
 
 /** How a lead reads on the map: an icon for how far it got, and a few words. "Evidence" is the author's claim about requests that ran; only a finding confirms. */
 function look(l: Lead): { cls: string; label: string; chip: string; icon: string } {
+  if (l.area && l.status !== 'confirmed' && l.status !== 'needs_review') { const a = areaLook(l.area); return { cls: l.status, label: a.label, chip: a.label, icon: a.icon }; }
   switch (l.status) {
     case 'confirmed': return l.byHand && l.byHand === l.confirmed ? { cls: 'byhand', label: 'Confirmed by you', chip: 'Confirmed by you', icon: 's-confirmed' } : { cls: 'confirmed', label: 'Confirmed', chip: 'Confirmed', icon: 's-confirmed' };
     case 'needs_review': return { cls: 'needs_review', label: 'Needs your review', chip: 'Needs review', icon: 's-review' };
@@ -62,7 +66,7 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
   const [g] = useLive<Graph>(() => act('leads.graph'), ['leads', 'traffic', 'findings', 'scope', 'settings']);
   const [scope] = useLive<any>(() => act('scope.get'), ['scope', 'settings']);
   const [findings] = useLive<any[]>(() => act('findings.list'), ['findings']);
-  const [view, setView] = useState<'graph' | 'list' | 'coverage'>('graph');
+  const [view, setView] = useState<'graph' | 'list' | 'coverage' | 'code'>('graph');
   const [cover, coverAgain] = useLive<Coverage>(() => act('leads.coverage', { all: true }), ['leads', 'traffic', 'findings', 'scope']);
   useEffect(() => { if (!cover?.againInMs) return; const t = setTimeout(coverAgain, cover.againInMs); return () => clearTimeout(t); }, [cover]);
   const [zoom, setZoom] = useState(1);
@@ -70,8 +74,11 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
   const stage = useRef<HTMLDivElement>(null);
   const [find, setFind] = useState('');
   const [sel, setSel] = useState<Sel>(null);
+  // An area of the code can have web requests too. Its own page comes first.
+  const [asLead, setAsLead] = useState(false);
+  useEffect(() => setAsLead(false), [sel]);
   const [adding, setAdding] = useState('');
-  useEffect(() => { if (focus !== null) { setSel({ lead: focus }); setView('graph'); setFilter('all'); setFind(''); } }, [focus]);
+  useEffect(() => { if (focus !== null) { setSel({ lead: focus }); if (view !== 'code') setView('graph'); setFilter('all'); setFind(''); } }, [focus]);
   const select = (s: Sel) => { setSel(s); onFocus(s && 'lead' in s ? s.lead : null); };
 
   const leads = useMemo(() => shownLeads(g), [g]);
@@ -110,10 +117,12 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
     // Leads nobody has tied to an endpoint yet sit under the area they were filed in.
     const loose = new Map<string, Lead[]>();
     for (const l of leads.filter((x) => !x.endpoint && keep(x))) {
-      const area = l.parentId !== null ? byId.get(l.parentId)?.title ?? 'Ideas' : 'Ideas';
+      // An area of the code sits under its file.
+      const area = l.area ? `f:${l.area.file}` : l.parentId !== null ? byId.get(l.parentId)?.title ?? 'Ideas' : 'Ideas';
       loose.set(area, [...(loose.get(area) ?? []), l]);
     }
-    for (const [area, ls] of loose) out.push({ key: `a:${area}`, title: area, code: false, endpoint: null, ...cap(sort(ls)), sub: `${ls.length} lead${ls.length === 1 ? '' : 's'} · no endpoint yet` });
+    for (const [area, ls] of loose) if (area.startsWith('f:')) out.push({ key: `a:${area}`, title: area.slice(2), code: true, endpoint: null, ...cap(sort(ls)), sub: `${ls.length} code area${ls.length === 1 ? '' : 's'}` });
+      else out.push({ key: `a:${area}`, title: area, code: false, endpoint: null, ...cap(sort(ls)), sub: `${ls.length} lead${ls.length === 1 ? '' : 's'} · no endpoint yet` });
     out.sort((a, b) => Number(b.leads.length > 0) - Number(a.leads.length > 0) || Math.min(...a.leads.map((l) => RANK[l.status]), 9) - Math.min(...b.leads.map((l) => RANK[l.status]), 9));
     if (out.length <= MAX) return out;
     // Five branches at most, except that nothing live or confirmed is ever folded away: dead ends and untested endpoints are one click away in the list.
@@ -163,7 +172,12 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
   }, [focus, branches]);
 
   const targets: string[] = (scope?.scope.include ?? []).map((r: any) => `${r.host}${r.port ? `:${r.port}` : ''}`);
-  const hostLabel = targets.length > 1 ? `${targets[0]} +${targets.length - 1}` : targets[0] ?? 'Project';
+  const [sources] = useLive<any[]>(() => act('source.list'), ['source']);
+  const areas = leads.filter((l) => l.area).length, web = targets.length > 0 || !!g?.endpoints.length;
+  const withCode = !!sources?.length;
+  // Another project may have no code, or nothing but code.
+  useEffect(() => { if ((view === 'code' && sources && !withCode) || (view === 'coverage' && g && scope && !web)) setView('graph'); }, [view, sources, web, g, scope]);
+  const hostLabel = !targets.length && sources?.length ? sources[0].name : targets.length > 1 ? `${targets[0]} +${targets.length - 1}` : targets[0] ?? 'Project';
   const selLead = sel && 'lead' in sel ? byId.get(sel.lead) : undefined;
   const selEndpoint = sel && 'endpoint' in sel ? g?.endpoints.find((e) => e.path === sel.endpoint) : undefined;
   const selCover = selEndpoint && cover?.rows.find((r) => r.path === selEndpoint.path);
@@ -188,9 +202,10 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
           <div className="segmented" role="group" aria-label="View">
             <button className={view === 'graph' ? 'on' : ''} aria-pressed={view === 'graph'} onClick={() => setView('graph')}>Graph</button>
             <button className={view === 'list' ? 'on' : ''} aria-pressed={view === 'list'} onClick={() => setView('list')}>List</button>
-            <button className={view === 'coverage' ? 'on' : ''} aria-pressed={view === 'coverage'} title="Which checks were made on which endpoint, worked out from the requests sent" onClick={() => setView('coverage')}>Coverage{cover?.total ? ` ${cover.made}/${cover.total}` : ''}</button>
+            {withCode && <button className={view === 'code' ? 'on' : ''} aria-pressed={view === 'code'} title="The C and C++ code: what is being tested, how far it got, and what runs now" onClick={() => setView('code')}>Code</button>}
+            {web && <button className={view === 'coverage' ? 'on' : ''} aria-pressed={view === 'coverage'} title="Which checks were made on which endpoint, worked out from the requests sent" onClick={() => setView('coverage')}>Coverage{cover?.total ? ` ${cover.made}/${cover.total}` : ''}</button>}
           </div>
-          {view !== 'coverage' && <div className="filters" role="group" aria-label="Filter">
+          {(view === 'graph' || view === 'list') && <div className="filters" role="group" aria-label="Filter">
             {FILTERS.map(([f, label]) => (
               <button key={f} className={filter === f ? 'fpill on' : 'fpill'} aria-pressed={filter === f} onClick={() => setFilter(f)}>{label}<span className="n">{counts[f]}</span></button>
             ))}
@@ -237,8 +252,8 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
                     })}
                   </svg>
                   <div className="gn root" style={{ left: 0, top: layout.rootY, width: ROOT.w, height: ROOT.h }}>
-                    <Icon name="globe" size={16} />
-                    <span className="gtx"><span className="t1" title={hostLabel}>{hostLabel}</span><span className="t2">{g!.endpoints.length} endpoint{g!.endpoints.length === 1 ? '' : 's'} · {leads.length} lead{leads.length === 1 ? '' : 's'}</span></span>
+                    <Icon name={web ? 'globe' : 'code'} size={16} />
+                    <span className="gtx"><span className="t1" title={hostLabel}>{hostLabel}</span><span className="t2">{web ? `${g!.endpoints.length} endpoint${g!.endpoints.length === 1 ? '' : 's'} \u00b7 ${leads.length - areas} lead${leads.length - areas === 1 ? '' : 's'}` : ''}{web && areas ? ' \u00b7 ' : ''}{areas || !web ? `${areas} code area${areas === 1 ? '' : 's'}` : ''}</span></span>
                   </div>
                   {layout.rows.map((r) => {
                     const b = r.b, e = b.endpoint;
@@ -263,9 +278,9 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
                       return (
                         <button key={l.id} id={`lead${l.id}`} className={`gn lead st-${k.cls}${sev ? ` sev-${sev} has-sev` : ''}${selLead?.id === l.id ? ' sel' : ''}${dim(r.b.key)}`} style={{ left: L.x, top: (r.first + i) * PITCH, width: L.w, height: L.h }} onClick={() => select({ lead: l.id })}>
                           <Icon name={k.icon} size={16} className={`sicon${l.status === 'active' && l.requests ? ' pulse' : ''}`} />
-                          <span className="gtx"><span className="t1" title={l.title}>{l.title}</span><span className="t2">{k.label}{l.requests ? ` · ${l.requests} req` : ''}</span></span>
+                          <span className="gtx"><span className="t1" title={l.title}>{l.title}</span><span className="t2">{k.label}{l.requests ? ` · ${l.requests} req` : ''}{l.area?.reached && !sev ? ` · ${Math.round((l.area.reached.covered / Math.max(1, l.area.reached.total)) * 100)}% reached` : ''}</span></span>
                           {sev && <Severity s={sev} />}
-                          <span className="tip right"><b>Lead {l.id} · {k.chip}</b>{clip(l.claim ?? l.stopReason ?? (l.note || 'No notes yet.'))}<span className="dim">{l.requests} request{l.requests === 1 ? '' : 's'} · {isAgent(l.author) ? 'by the agent' : 'by you'} · click for details</span></span>
+                          <span className="tip right"><b>{l.area ? 'Code area' : 'Lead'} {l.id} · {k.chip}</b>{clip(l.claim ?? l.stopReason ?? (l.note || 'No notes yet.'))}<span className="dim">{l.area ? `${l.area.rounds} round${l.area.rounds === 1 ? '' : 's'} of work` : `${l.requests} request${l.requests === 1 ? '' : 's'}`} · {isAgent(l.author) ? 'by the agent' : 'by you'} · click for details</span></span>
                         </button>
                       );
                     }),
@@ -295,7 +310,7 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
         <div className="listwrap">
           <div className="listcard">
             <table className="t" style={{ minWidth: 640 }}>
-              <thead><tr><th style={{ width: '26%' }}>Endpoint</th><th style={{ width: '31%' }}>Lead</th><th style={{ width: '22%' }}>Status</th><th style={{ width: '10%' }}>Requests</th><th style={{ width: '11%' }}>By</th></tr></thead>
+              <thead><tr><th style={{ width: '26%' }}>{web ? 'Endpoint' : 'File'}</th><th style={{ width: '31%' }}>Lead</th><th style={{ width: '22%' }}>Status</th><th style={{ width: '10%' }}>Requests</th><th style={{ width: '11%' }}>By</th></tr></thead>
               <tbody>
                 {(() => {
                   const q = find.trim().toLowerCase();
@@ -315,7 +330,7 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
                     const k = r.lead ? look(r.lead) : null;
                     return (
                       <tr key={r.key} className="click" onClick={() => { select(r.lead ? { lead: r.lead.id } : { endpoint: r.path! }); }}>
-                        <th scope="row">{r.path ? <Address path={r.path} /> : <span className="muted">No endpoint yet</span>}</th>
+                        <th scope="row">{r.path ? <Address path={r.path} /> : r.lead?.area ? <Address path={r.lead.area.file} /> : <span className="muted">No endpoint yet</span>}</th>
                         <td>{r.lead ? <a className="ref clamp2" title={r.lead.title}>{r.lead.title}</a> : <span className="muted">{r.e?.requests ? 'Swept by another lead' : 'No lead yet'}</span>}</td>
                         <td><span className="pill"><Icon name={k?.icon ?? 's-untested'} size={13} />{k?.chip ?? (r.e?.requests ? 'Probed, nothing claimed' : 'Not tested')}</span>{r.lead && sevOf.get(r.lead.id) && <> <Severity s={sevOf.get(r.lead.id)!} /></>}</td>
                         <td className="mono">{r.lead ? r.lead.requests : r.e?.requests ?? 0}</td>
@@ -329,6 +344,8 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
           </div>
         </div>
       )}
+
+      {view === 'code' && withCode && <CodeView find={find} selected={selLead?.id ?? null} onSelect={(id) => select({ lead: id })} say={say} go={go} />}
 
       {view === 'coverage' && (
         <div className="listwrap">
@@ -367,7 +384,8 @@ export function ResearchMap({ go, focus, onFocus, say, filter, setFilter }: { go
         </div>
       )}
 
-      {selLead && <LeadDetail key={selLead.id} lead={selLead} close={() => select(null)} go={go} say={say} />}
+      {selLead?.area && !asLead && <AreaDetail key={selLead.id} id={selLead.id} requests={selLead.requests} onRequests={() => setAsLead(true)} close={() => select(null)} go={go} say={say} onSelect={(id) => select({ lead: id })} />}
+      {selLead && (!selLead.area || asLead) && <LeadDetail key={selLead.id} lead={selLead} close={() => select(null)} go={go} say={say} />}
       {selEndpoint && (
         <div className="gdetail">
           <div className="gd-main">

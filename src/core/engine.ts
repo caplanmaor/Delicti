@@ -124,6 +124,8 @@ export class Engine extends EventEmitter {
   get task(): TaskState { return this.store.kvGet('task', DEFAULT_TASK); }
   set task(t: TaskState) { if (t.takenOver) this.stopJobs(); this.store.kvSet('task', t); this.changed('task'); }
   private stopJobs() { for (const j of this.jobs) { j.stop.abort(); j.go?.(); } }
+  /** Ends one job by its name. False when there is none by that name. */
+  stopJob(what: string): boolean { const j = [...this.jobs].find((x) => x.what === what); j?.stop.abort(); j?.go?.(); return !!j; }
   /** Ends all container work and waits until the containers are gone. Without the wait, they go on running after Delicti has closed. */
   async endJobs(atMostMs = 20_000): Promise<void> {
     this.stopJobs();

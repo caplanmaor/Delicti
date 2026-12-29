@@ -262,6 +262,16 @@ describe('building and replaying, with the container stood in for', () => {
     expect((await build()).why).toMatch(/minutes/);
     expect((await call('native_setLimits', { totalMinutes: 999 })).status).not.toBe('ok');
   });
+  it('stops one job and leaves the others', async () => {
+    hold = new Promise(() => {});
+    for (let i = 0; i < 2; i++) await e.dispatch(TESTER, 'native.build', recipe);
+    expect((await call('native_stop', { buildId: 1 })).status).toBe('ok');
+    expect((await call('native_builds', { id: 1, waitSeconds: 5 })).result.status).toBe('failed');
+    expect((await call('native_builds', { id: 2 })).result.status).toBe('running');
+    expect((await call('native_stop', { buildId: 1 })).message).toBe('Build 1 is not running.');
+    expect((await call('native_stop', { buildId: 2, fuzzId: 2 })).status).toBe('error');
+    expect((await e.dispatch(TESTER, 'native.limits')).result).toMatchObject({ totalMinutes: 120, lookUpOnline: true });
+  });
   const reached = (covered: number, unreached: number[]) => [{ fn: 'read_name', file: '/src/src/tinymsg.c', line: 8, covered, total: 10, unreached }, { fn: 'read_note', file: '/src/src/tinymsg.c', line: 16, covered: 0, total: 8, unreached: [] }];
   const fuzz = async (leadId?: number) => { const id = (await call('native_fuzz', { program: 'parse', minutes: 0.1, ...(leadId ? { leadId } : {}) })).result.fuzzId; return (await call('native_fuzzing', { id, waitSeconds: 5 })).result; };
   const map = async () => (await call('research_map')).result;
@@ -271,12 +281,15 @@ describe('building and replaying, with the container stood in for', () => {
     expect(unfinishedWork(e)).toBeNull();
     const id = (await call('research_add', { title: 'Name length', file: 'src\\tinymsg.c', function: 'read_name', reach: 'tinymsg_parse', priority: 'high' })).result.id;
     expect((await map()).areas).toMatchObject([{ id, file: 'src/tinymsg.c', state: 'not started' }]);
+    const onMap = async () => (await e.dispatch(TESTER, 'leads.graph')).result as any;
+    expect((await onMap()).leads).toMatchObject([{ id, status: 'idea', area: { file: 'src/tinymsg.c', state: 'not started', rounds: 0 } }]);
     expect(unfinishedWork(e)!.short).toEqual(['1 code area not started', 'past problems not looked up']);
     await e.dispatch(TESTER, 'recon.setOnline', { on: false });
     await call('recon_run', {});
     expect(unfinishedWork(e)!.short).toEqual(['1 code area not started']);
     expect((await call('research_end', { id, learned: 'x', untried: 'x' })).status).toBe('blocked');
     await call('research_dig', { id, question: 'Is the length checked?' });
+    expect((await onMap()).leads[0].status).toBe('active');
     expect((await call('research_dig', { id, question: 'Another?' })).message).toContain('Is the length checked?');
     found.reached = reached(3, [11, 12]);
     const f = await fuzz(id);
@@ -287,6 +300,7 @@ describe('building and replaying, with the container stood in for', () => {
     expect(end.result).toMatchObject({ state: 'closed', ran: { fuzzRuns: 1 } });
     // What ran decides, not what was said: it was tested, and barely reached.
     expect(viewLeads(e.store).find((l) => l.id === id)!.status).toBe('dead_end');
+    expect((await onMap()).leads[0]).toMatchObject({ status: 'dead_end', area: { state: 'closed', reached: { covered: 3, total: 10 }, again: true } });
     expect(end.result.again[0]).toContain('only 3 of 10 parts of read_name were reached. Not reached: lines 11, 12');
     expect(unfinishedWork(e)).toBeNull();
     expect((await call('leads_stop', { id, why: 'x' })).status).toBe('blocked');

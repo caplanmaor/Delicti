@@ -63,11 +63,13 @@ export function movesOf(e: Engine): Move[] {
   const sources = e.store.kvGet<SourceRoot[]>('sources', []), findings = e.store.listFindings(), notes = notesOf(e), areas = areasOf(e), web = e.scope.include.length > 0;
   const later: (() => void)[] = [];
   for (const s of sources) if (!reconOf(e, s.name)) add(`Look up what is already known about ${s.name}`, 'It takes seconds. Past fixes and open reports say where to look, and keep you from finding a known bug again.', 'recon_run', 'recon');
+  // One of these at a time: three that differ only in a number are no choice.
+  let alike: (() => void) | null = null;
   for (const f of findings.filter((x) => x.kind === 'crash').slice(0, 3)) {
     const known = (f.evidence as { agent?: { known?: unknown } }).agent?.known;
     if (!f.agentOpinion) add(`Explain finding ${f.id}: ${f.title}`, 'Nobody has said yet how outside input gets there and what would fix it. Until then it may be the test program that is wrong.', `findings_setOpinion id=${f.id}`, `opinion ${f.id} "<how it is reached, and the fix>" --severity <level>`);
     else if (!known) { const m = maybeKnown(e, f)[0]; add(`Find out whether finding ${f.id} is already known`, m ? `${m.ref} (${m.state}) names the same code: ${m.title}` : 'A known problem needs no new report.', `recon_show text="<function>", then findings_setOpinion with known`, m ? `recon "${m.ref}"` : `recon --find <function>`); }
-    if (!areas.some((a) => a.parentId !== null && a.parentId === f.leadId)) later.push(() => add(`Look for the mistake of finding ${f.id} in other places`, 'The same mistake is often made more than once, and code next to a bug is the likeliest place for the next.', `research_add with fromId=${f.leadId}`, `branch ${f.leadId} "<where else>" --at <file>:<function>`));
+    if (!alike && !areas.some((a) => a.parentId !== null && a.parentId === f.leadId)) later.push(alike = () => add(`Look for the mistake of finding ${f.id} in other places`, 'The same mistake is often made more than once, and code next to a bug is the likeliest place for the next.', `research_add with fromId=${f.leadId}`, `branch ${f.leadId} "<where else>" --at <file>:<function>`));
   }
   for (const f of findings) if (!notes.some((n) => n.findingId === f.id)) { later.push(() => add(`Research similar cases of finding ${f.id} online`, `How others hit and fixed the same kind of problem shows what to try next: ${short(f.title, 80)}`, `notes_plan findingId=${f.id}`, `lookup finding ${f.id}`)); break; }
 
@@ -96,12 +98,14 @@ export function movesOf(e: Engine): Move[] {
     if (left > 0 && !near) add(`Make the ${left} checks that are left`, 'They are worked out from what each address takes.', 'leads_coverage', 'coverage');
     if (!c.total && !g.leads.length) add('Look around in the app', 'Nothing was sent yet.', 'sender_request GET /', 'send GET /');
   }
+  const unseen = new Set(filesOf(e).left.map((f) => `${f.source}\0${f.file}`));
+  const ruled = e.store.kvGet<{ source: string; path: string }[]>('research.looked', []), isRuled = (s: string, f: string) => ruled.some((l) => l.source === s && (l.path === '' || l.path === f || f.startsWith(`${l.path}/`)));
   const taken = new Set([...areas.map((a) => `${a.file}\0${a.fn ?? ''}`), ...areas.map((a) => (a.fn ? a.fn.split('::').pop() : a.file))]);
   for (const s of sources) {
     const r = reconOf(e, s.name);
     if (!r) continue;
     const isC = (f: string) => /\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$/i.test(f), said = e.store.listLeads().map((l) => `${l.title} ${l.note ?? ''}`).join('\n');
-    const p = placesOf(s, r, 12).find((x) => !taken.has(`${x.file}\0${x.fn ?? ''}`) && !(x.fn && taken.has(x.fn)) && !said.includes(x.fn ?? x.file) && (web || isC(x.file)));
+    const p = placesOf(s, r, 12).find((x) => !taken.has(`${x.file}\0${x.fn ?? ''}`) && !(x.fn && taken.has(x.fn)) && !said.includes(x.fn ?? x.file) && (isC(x.file) ? !isRuled(s.name, x.file) && (/\.h\w*$/i.test(x.file) || unseen.has(`${s.name}\0${x.file}`)) : web));
     if (p) add(`Look into ${p.fn ?? p.file}${p.fn ? ` in ${p.file}` : ''}`, `Past trouble points there: ${p.why[0]}`, isC(p.file) ? `recon_show ref="${p.refs[0]}", then research_add` : `recon_show ref="${p.refs[0]}", then leads_add`, `recon "${p.refs[0]}"${isC(p.file) ? `, then area "<question>" --at ${p.file}${p.fn ? `:${p.fn}` : ''}` : ''}`);
   }
   const rank = { high: 0, medium: 1, low: 2 }, idle = areas.filter((a) => a.state === 'not started').sort((x, y) => rank[x.priority] - rank[y.priority]);
@@ -129,10 +133,18 @@ export function feed(e: Engine, after: number) {
 }
 
 export function registerSteer(e: Engine) {
+  let shown: { store: unknown; at: number; took: number; result: object } | null = null;
   e.define({
     name: 'task.next', tool: 'agent', effect: 'read', schema: z.object({}),
     description: 'Two to four things to go on with, best first, each with why. They come from what was done and measured, so ask again after every step. Offer them to the tester when they are there. When you work alone, take the first unless you know better, and say which you took.',
-    run: (e) => ({ result: { moves: movesOf(e).map(({ cli: _c, ...m }) => m), commands: movesOf(e).map((m) => m.cli) } }),
+    run: (e, _p, actor) => {
+      // The window asks on every change. On a large project that would keep the app busy, so it gets the last answer for twenty times as long as working it out took.
+      const now = Date.now(), window = actor.kind === 'tester', old = shown;
+      if (window && old && old.store === e.store && now - old.at < old.took * 20) return { result: { ...old.result, againInMs: old.at + old.took * 20 - now } };
+      const all = movesOf(e), result = { moves: all.map(({ cli: _c, ...m }) => m), commands: all.map((m) => m.cli) };
+      if (window) shown = { store: e.store, at: Date.now(), took: Date.now() - now, result };
+      return { result };
+    },
   });
   e.define({
     name: 'task.steer', tool: 'agent', effect: 'setting', testerOnly: true, schema: z.object({ text: z.string().trim().min(1).max(2000) }),
@@ -142,7 +154,7 @@ export function registerSteer(e: Engine) {
   e.define({
     name: 'task.said', tool: 'agent', effect: 'read', schema: z.object({}),
     description: 'Everything the tester said during this work.',
-    run: (e) => ({ result: saidOf(e).map((s) => ({ said: s.text, on: new Date(s.ts).toISOString() })) }),
+    run: (e) => ({ result: saidOf(e).map((s) => ({ id: s.id, said: s.text, on: new Date(s.ts).toISOString(), heard: s.heard })) }),
   });
   e.define({
     name: 'notes.plan', tool: 'agent', effect: 'read',
