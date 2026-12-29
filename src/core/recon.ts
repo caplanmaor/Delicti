@@ -256,8 +256,9 @@ export function registerRecon(e: Engine, get: Get = web) {
       if (!r) throw new Error('Nothing was gathered yet. Use recon.run first.');
       if (p.text) { const q = p.text.toLowerCase(); return { result: { matches: r.items.filter((i) => `${i.ref}\n${i.title}\n${i.text}\n${i.places.map((x) => `${x.file} ${x.fn}`).join('\n')}`.toLowerCase().includes(q)).slice(0, 40).map(view), about } }; }
       if (!p.ref) return { result: summary(s, r) };
-      const i = r.items.find((x) => x.ref.toLowerCase() === p.ref!.toLowerCase());
-      if (!i) throw new Error(`Nothing with the reference ${p.ref} was gathered.`);
+      const ref = p.ref.toLowerCase(), near = r.items.filter((x) => x.ref.toLowerCase().includes(ref));
+      const i = r.items.find((x) => x.ref.toLowerCase() === ref) ?? (ref.length >= 4 && near.length === 1 ? near[0] : undefined);
+      if (!i) throw new Error(`Nothing with the reference ${p.ref} was gathered.${ref.length >= 4 && near.length ? ` Did you mean ${near.slice(0, 4).map((x) => x.ref).join(', ')}?` : ''}`);
       const change = i.kind === 'fix' || i.kind === 'unmerged' ? cut(await git(s, ['show', '--format=', '--no-ext-diff', '--no-textconv', '--no-color', '-U4', i.ref, '--', ':(exclude)*.pem', ':(exclude)*.key', ':(exclude).env*']), 30_000) : undefined;
       return { result: { ...view(i), text: i.text, ...(change ? { change } : {}), about } };
     },

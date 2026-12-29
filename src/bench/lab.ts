@@ -10,6 +10,13 @@ const freePort = () => new Promise<number>((resolve, reject) => {
 
 /** Starts a private copy of the practice apps. Agents change their data, so every run needs a fresh one. */
 export async function startLab(root: string): Promise<Lab> {
+  // A port that was free can be taken by another program before the app has it.
+  for (let i = 1; ; i++) {
+    try { return await start(root); } catch (err) { if (i === 3) throw err; }
+  }
+}
+
+async function start(root: string): Promise<Lab> {
   const ports = { notes: await freePort(), desk: await freePort() };
   const child = spawn(process.execPath, [path.join(root, 'scripts', 'vuln-lab.mjs')], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', LAB_NOTES_PORT: String(ports.notes), LAB_DESK_PORT: String(ports.desk) },

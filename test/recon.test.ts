@@ -82,6 +82,10 @@ describe('what is already known about a project', () => {
       const known = maybeKnown(e, { leadId: null, evidence: { trace: '    #0 0x5 in queue_push /src/src/q.cpp:9:3\n    #1 0x5 in main /src/m.c:1:1' } } as any);
       expect(known.map((k) => k.ref)).toContain('#5');
       expect(maybeKnown(e, { leadId: null, evidence: { trace: '    #0 0x5 in another_one /src/src/z.c:9:3' } } as any)).toEqual([]);
+      // Part of a reference is enough when it can only mean one.
+      const whole = reconOf(e, 'lib')!.items.find((i) => i.kind === 'fix')!.ref;
+      expect((await e.dispatch(TESTER, 'recon.show', { ref: whole.slice(0, Math.max(4, whole.length - 1)) })).result).toMatchObject({ ref: whole });
+      expect((await e.dispatch(TESTER, 'recon.show', { ref: 'zzzz' })).status).toBe('error');
       const shown = (await e.dispatch(TESTER, 'recon.show', { ref: reconOf(e, 'lib')!.items.find((i) => i.kind === 'fix')!.ref })).result as any;
       expect(shown.change).toContain('+int other_thing');
     } finally { e.store.close?.(); }

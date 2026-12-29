@@ -178,7 +178,12 @@ async function status() {
 
 async function coverage(all: boolean) {
   const v = need(await c.call('leads_coverage', { all: true }));
-  if (!v.rows.length) { say('Nothing to check yet: send a request first.'); return; }
+  if (!v.rows.length) {
+    // These checks are for web addresses. For code alone, the research map says what is left.
+    const code = !need<any>(await c.call('scope_get')).scope.include.length && (await c.call('research_map')).status === 'ok';
+    say(code ? `These checks are for web addresses, and this project has only code. Left to do: ${v.left?.length ? v.left.join(', ') : 'nothing on the list'}. Run research for the areas and the files nobody has looked at.` : 'Nothing to check yet: send a request first.');
+    return;
+  }
   const word: Record<string, string> = { found: 'FINDING', done: 'checked', open: 'OPEN', na: '-' };
   const show = (x: any) => (x.look ? 'LOOK' : word[x.state]);
   const rows = v.rows.filter((r: any) => all || Object.values<any>(r.checks).some((x) => x.state === 'open' || x.state === 'found' || x.look));
@@ -197,7 +202,7 @@ async function coverage(all: boolean) {
 const NEAR = 'The same problem is often repeated next to it. Run coverage and do those checks first.';
 
 /** Headers that say nothing about the app. Left out of what `send` prints, and counted, so nobody thinks they were not there. */
-const QUIET = /^(date|connection|keep-alive|transfer-encoding|content-length|permissions-policy):/i;
+const QUIET = /^(date|connection|keep-alive|transfer-encoding|content-length|permissions-policy|x-content-type-options|x-frame-options|x-xss-protection|referrer-policy|cross-origin-[a-z-]+-policy|strict-transport-security):/i;
 function shortHead(response: string): string {
   const end = response.indexOf('\r\n\r\n');
   if (end < 0) return response;
@@ -745,6 +750,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
   },
   async call([name, ...rest]) {
     if (!name) throw new UsageError('call <tool> [name=value ...]');
+    if (Object.hasOwn(commands, name) && !(await c.tools()).some((t) => t.name === name.replace(/\./g, '_'))) throw new UsageError(`${name} is a command, not a tool. Run it without "call".`);
     say(JSON.stringify(need(await c.call(name.replace(/\./g, '_'), await argsOf(rest))) ?? { done: true }, null, 2));
   },
   async run(args) {
