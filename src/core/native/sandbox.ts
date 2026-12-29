@@ -13,7 +13,7 @@ export const DEFAULT_NATIVE_LIMITS: NativeLimits = { memoryMb: 2048, cpus: 2, di
 
 export interface BuildJob { source: SourceRoot; script: string; files: Record<string, string>; programs: Program[]; hosts: string[]; limits: NativeLimits; signal: AbortSignal }
 export interface BuildResult { ok: boolean; why: string; log: string; image: string | null; skipped: string[]; refused: string[]; altered?: Altered }
-export interface FuzzStats { runs: number; perSecond: number; reached: number; inputs: number; crashes: number; seconds: number; /** The second at which it last reached new code. */ lastGain?: number }
+export interface FuzzStats { runs: number; perSecond: number; reached: number; inputs: number; crashes: number; seconds: number; /** The second at which it last reached new code. */ lastGain?: number; /** Whether the same inputs took the same way twice. Not there when there was no time to see. */ steady?: boolean }
 /** How much of one function of the project ran, and the lines in it that did not. */
 export interface Reached { fn: string; file: string; line: number; covered: number; total: number; unreached: number[]; /** Set when it was measured in a file the build changed. */ copy?: string }
 export interface FuzzResult { started: boolean; stats: FuzzStats; log: string; /** Smallest first, with what the program printed for each, or null if there was no time to see. */ crashes: { input: Buffer; output: string | null }[]; corpus: Buffer[]; /** Null when it could not be measured. */ reached: Reached[] | null }
@@ -153,19 +153,22 @@ export function parseReached(text: string): Reached[] {
 
 const MAX_SEEDS = 2000, MAX_CRASHES = 200, MAX_CORPUS_BYTES = 8_000_000;
 /**
- * Runs inside the container. Starting inputs come in as one base64 line each, up to an empty line. What was found goes out the same way,
+ * Runs inside the container. The words of the format come in as one base64 line, then starting inputs as one line each, up to an empty line. What was found goes out the same way,
  * marked with a word the program under test is never told. Without a starting input libFuzzer learns nothing when it works in separate processes.
  */
 const FUZZ = `set -u; mark=$1; prog=$2; jobs=$3; secs=$4; rss=$5
-mkdir /tmp/c /tmp/a; printf '\\n' > /tmp/c/first; i=0
+mkdir /tmp/c /tmp/a; printf '\\n' > /tmp/c/first; i=0; use=
+read -r d; if [ -n "$d" ]; then printf %s "$d" | base64 -d > /tmp/words; use=-dict=/tmp/words; fi
 while read -r l && [ -n "$l" ]; do i=$((i+1)); printf %s "$l" | base64 -d > /tmp/c/s$i; done
-TMPDIR=/tmp timeout -k 10 -s INT $((secs+60)) "$prog" -fork="$jobs" -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 -max_total_time="$secs" -timeout=10 -rss_limit_mb="$rss" -artifact_prefix=/tmp/a/ /tmp/c < /dev/null 1>&2
+TMPDIR=/tmp timeout -k 10 -s INT $((secs+60)) "$prog" $use -fork="$jobs" -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 -max_total_time="$secs" -timeout=10 -rss_limit_mb="$rss" -artifact_prefix=/tmp/a/ /tmp/c < /dev/null 1>&2
 until=$(($(date +%s)+60))
 said() { if [ "$1" = crash ] && [ "$(date +%s)" -lt $until ]; then printf ' '; timeout -k 1 10 "$prog" "$2" 2>&1 < /dev/null | head -c 20000 | base64 -w0; fi; }
 out() { while read -r f; do printf '%s %s ' "$mark" "$1"; base64 -w0 "$f"; said "$1" "$f"; echo; done; }
 find /tmp/a -name 'crash-*' -size -1000k -printf '%s %p\\n' | sort -n | head -${MAX_CRASHES} | cut -d' ' -f2- | out crash
 find /tmp/c -type f -size -100k -printf '%s %p\\n' | sort -n | head -${MAX_SEEDS} | cut -d' ' -f2- | out input
-printf '%s cover ' "$mark"; timeout -k 1 45 "$prog" -runs=0 -print_coverage=1 /tmp/c 2>&1 < /dev/null | grep -aE '^(UN)?COVERED_FUNC|^ +UNCOVERED_PC' | head -c 20000000 | base64 -w0; echo`;
+seen() { timeout -k 1 "$1" "$prog" -runs=0 -print_coverage=1 /tmp/c 2>&1 < /dev/null | grep -aE '^(UN)?COVERED_FUNC|^ +UNCOVERED_PC' | head -c 20000000; }
+seen 45 > /tmp/w1; printf '%s cover ' "$mark"; base64 -w0 /tmp/w1; echo
+seen 20 > /tmp/w2; if [ -s /tmp/w1 ] && [ -s /tmp/w2 ]; then a=$(sed 's/hits: [0-9]* //' /tmp/w1 | sort | cksum); b=$(sed 's/hits: [0-9]* //' /tmp/w2 | sort | cksum); if [ "$a" = "$b" ]; then s=eWVz; else s=bm8=; fi; printf '%s steady %s\\n' "$mark" $s; fi`;
 
 export function fuzzArgs(image: string, name: string, mark: string, program: string, seconds: number, l: NativeLimits): string[] {
   const jobs = Math.max(1, Math.floor(l.cpus)), scratch = Math.max(32, Math.round(l.memoryMb / 4));
@@ -206,7 +209,7 @@ export interface Sandbox {
   build(job: BuildJob): Promise<BuildResult>;
   run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult>;
   /** Looks for inputs that crash a program, for this many seconds. */
-  fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void): Promise<FuzzResult>;
+  fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void, /** Words of the format, as libFuzzer reads them. */ words?: string): Promise<FuzzResult>;
   /** Which functions of the project one input reaches. Null when it cannot be measured. */
   reach(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<Reached[] | null>;
   hasImage(image: string): Promise<boolean>;
@@ -301,13 +304,13 @@ export class DockerSandbox implements Sandbox {
     return r?.code === 0 ? [...new Set([...r.output.matchAll(/^REFUSED ([\w.-]+)/gm)].map((m) => m[1]))].slice(0, 20) : [];
   }
 
-  async fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void): Promise<FuzzResult> {
+  async fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void, words = ''): Promise<FuzzResult> {
     const id = randomBytes(5).toString('hex'), name = `delicti-fuzz-${id}`, mark = randomBytes(16).toString('hex');
     const kill = () => { void docker(['kill', name], { timeoutMs: 20_000 }).catch(() => {}); };
     const out: Buffer[] = [];
     let size = 0, recent = '', stats: FuzzStats = { runs: 0, perSecond: 0, reached: 0, inputs: 0, crashes: 0, seconds: 0 }, started = false, told = 0;
     const r = await docker(fuzzArgs(image, name, mark, p.path, seconds, l), {
-      input: `${seeds.filter((s) => s.length).slice(0, MAX_SEEDS).map((s) => s.toString('base64')).join('\n')}\n\n`, timeoutMs: seconds * 1000 + 240_000, signal, onTimeout: kill,
+      input: `${Buffer.from(words).toString('base64')}\n${seeds.filter((s) => s.length).slice(0, MAX_SEEDS).map((s) => s.toString('base64')).join('\n')}\n\n`, timeoutMs: seconds * 1000 + 240_000, signal, onTimeout: kill,
       onOut: (d) => { size += d.length; if (size < 300_000_000) out.push(d); },
       onErr: (d) => {
         recent = (recent + d.toString('utf8')).slice(-20_000);
@@ -321,10 +324,11 @@ export class DockerSandbox implements Sandbox {
     const found = { crash: [] as FuzzResult['crashes'], input: [] as Buffer[] };
     let kept = 0, reached: Reached[] | null = null;
     for (const line of Buffer.concat(out).toString('latin1').split('\n')) {
-      const m = /^(\w{32}) (crash|input|cover) ([\w+/=]*)(?: ([\w+/=]*))?$/.exec(line);
+      const m = /^(\w{32}) (crash|input|cover|steady) ([\w+/=]*)(?: ([\w+/=]*))?$/.exec(line);
       if (!m || m[1] !== mark) continue;
       const data = Buffer.from(m[3], 'base64');
-      if (m[2] === 'cover') { const list = parseReached(data.toString('utf8')); reached = list.length ? list : null; } else if (m[2] === 'crash') found.crash.push({ input: data, output: m[4] === undefined ? null : Buffer.from(m[4], 'base64').toString('utf8') });
+      if (m[2] === 'steady') stats = { ...stats, steady: data.toString() === 'yes' };
+      else if (m[2] === 'cover') { const list = parseReached(data.toString('utf8')); reached = list.length ? list : null; } else if (m[2] === 'crash') found.crash.push({ input: data, output: m[4] === undefined ? null : Buffer.from(m[4], 'base64').toString('utf8') });
       else if ((kept += data.length) <= MAX_CORPUS_BYTES) found.input.push(data);
     }
     return { started, stats, log: r.output, crashes: found.crash, corpus: found.input, reached };

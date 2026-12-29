@@ -411,7 +411,8 @@ describe.skipIf(!process.env.DELICTI_DOCKER)('for real, in Docker', () => {
     expect(f.stats.reached).toBeGreaterThan(10);
     expect(e.store.reachedBy('practice-lib', id)[0].map((x) => x.fn).sort()).toEqual(['read_name', 'read_note', 'tinymsg_free', 'tinymsg_parse']);
     expect(e.store.lastCorpus('practice-lib', 'parse').length).toBeGreaterThan(1);
-    console.log(f.stats, f.why);
+    expect(f.stats.steady).toBe(true);
+    console.log(f.stats, f.why, f.testProgram);
   });
   it('knows the copy it fixed, runs both at once, and checks that the fix stops the crash', { timeout: 900_000 }, async () => {
     const b = await build({

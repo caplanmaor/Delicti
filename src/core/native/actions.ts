@@ -11,6 +11,7 @@ import { changedIn, judgeRuns, parseCrash, type Crash } from './crash.js';
 import { CFLAGS, DEFAULT_NATIVE_LIMITS, PACKAGE_HOSTS, type NativeLimits, type Reached } from './sandbox.js';
 import type { Program, Recipe } from './recipe.js';
 import { SEVERITIES, type Severity } from '../severity.js';
+import { dictionaryFor, gradeRun } from './workshop.js';
 import { areasOf, closeArea, registerResearch, roundFor } from './research.js';
 
 /** What the agent says about a finding, next to its opinion. */
@@ -213,7 +214,7 @@ export function registerNative(e: Engine) {
       const id = store.addFuzz({ author: actorLabel(actor), source: build.source, buildId: build.id, program: p.program, minutes: p.minutes, leadId: ctx.leadId, roundId });
       const work = en.compute(`fuzzing ${p.program}`, p.minutes + TRIAGE_MINUTES, async (signal, limits) => {
         if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
-        const r = await sandbox().fuzz(image, prog, seeds, seconds, limits, signal, (s) => { if (!signal.aborted) { store.fuzzStats(id, s); en.changed('native'); } });
+        const r = await sandbox().fuzz(image, prog, seeds, seconds, limits, signal, (s) => { if (!signal.aborted) { store.fuzzStats(id, s); en.changed('native'); } }, dictionaryFor(en, build.source, ctx.leadId));
         if (signal.aborted) throw new BlockedError('It was stopped.');
         if (!r.started) return () => { store.endFuzz(id, { status: 'failed', why: `${p.program} did not run as a fuzzer. Link it with $FUZZER and give it LLVMFuzzerTestOneInput, then read the log.`, stats: r.stats, log: r.log, crashIds: [], corpus: [] }); };
         // What each printed says which are the same. That only picks one of each to replay: it is the clean replay that counts.
@@ -240,7 +241,7 @@ export function registerNative(e: Engine) {
   e.define({
     name: 'native.fuzzing', tool: 'native', effect: 'read', hidden: noSource,
     schema: z.object({ id: z.number().int().optional(), waitSeconds: z.number().int().min(0).max(120).default(0).describe('Wait this long for a running one to end.'), logLines: z.number().int().min(0).max(2000).default(0) }),
-    description: 'Fuzzing runs, newest first: inputs tried, how fast, places in the code reached, and crashes. With an id: one run, with the crashes that were replayed and, once it ended, which functions of the project ran in part and which never ran. `area` is the part of the code it was for.',
+    description: 'Fuzzing runs, newest first: inputs tried, how fast, places in the code reached, and crashes. With an id: one run, with the crashes that were replayed and, once it ended, `testProgram`: whether the test program was sound, weak or broken, what to mend, and the checks in the code that inputs did not get past (`stuck`). It also says which functions of the project ran in part and which never ran. `area` is the part of the code it was for.',
     run: async (en, p) => {
       if (!p.id) return { result: en.store.listFuzz().map(({ log: _l, ...f }) => f) };
       const until = Date.now() + p.waitSeconds * 1000;
@@ -249,7 +250,7 @@ export function registerNative(e: Engine) {
       if (!f) throw new Error(`No fuzzing run ${p.id}`);
       const ran = f.status === 'done' ? (en.store.reachedBy(f.source, f.id)[0] ?? []) : [];
       const { log, ...rest } = f, lines = p.logLines || (f.status === 'failed' ? 40 : 0);
-      return { result: { ...rest, crashes: f.crashIds.map((id) => en.store.getCrash(id)!).map((c) => ({ id: c.id, type: c.type, access: c.access, at: c.at, verdict: c.verdict, why: c.why, findingId: c.findingId })), ...(ran.length ? { functions: reachedList(ran) } : {}), ...(f.status === 'done' ? areaResult(en, f.leadId) : {}), ...(lines ? { log: log.trimEnd().split('\n').slice(-lines).join('\n') } : {}) } };
+      return { result: { ...rest, crashes: f.crashIds.map((id) => en.store.getCrash(id)!).map((c) => ({ id: c.id, type: c.type, access: c.access, at: c.at, verdict: c.verdict, why: c.why, findingId: c.findingId })), ...(f.status !== 'running' ? { testProgram: (({ verdict, mend, good, stuck }) => ({ verdict, mend, good, stuck }))(gradeRun(en, f, ran.length ? ran : undefined)) } : {}), ...(ran.length ? { functions: reachedList(ran) } : {}), ...(f.status === 'done' ? areaResult(en, f.leadId) : {}), ...(lines ? { log: log.trimEnd().split('\n').slice(-lines).join('\n') } : {}) } };
     },
   });
 

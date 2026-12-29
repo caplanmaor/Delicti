@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { Engine } from '../engine.js';
+import { briefOf, gradeRun, PROGRAM_RULES, type Grade } from './workshop.js';
 import { maybeKnown, reconOf } from '../recon.js';
 import { codeFiles, inside, type SourceRoot } from '../source.js';
 import type { CodeArea, NativeFuzz, Round } from '../store.js';
@@ -14,8 +15,8 @@ export const RESEARCH_GUIDE = `Researching C and C++ code is a loop: read, run, 
 0. Recon. Call recon_run first: it gathers past fixes, open reports, advisories and fixes that are only in other branches, and names the places they point to. For the best of them read the item with recon_show, then the code as it is now, and ask three things. Is the fix complete? Was the same mistake made in a function next to it? Can the fixed place be reached another way? Add an area for each that you cannot answer. An open report that already describes a crash is a known problem: do not spend a round finding it again, look for what it left out.
 1. Survey. Read before you build. Look for where outside input enters (network, files, arguments, callbacks) and follow it. Add an area with research_add for each place worth testing: parsers, lengths and counts taken from input, copies, index arithmetic, sizes that are multiplied, objects that are freed or reused, state that depends on message order. Give the file and function, and in \`reach\` say how outside input gets there. If you cannot say how, find out first. Name the files you read that hold nothing of interest with research_looked, with a reason. research_map shows the files nobody has looked at.
 2. Pick the most promising area and start a round with research_dig. A round is one question you can answer, such as "can the length byte at line 40 go past the buffer".
-3. Read the code for that question. Then write a test program that calls this area the way a real user of the library does, with the state it expects. Start from a real example of the input. Keep it narrow: one program for one area finds more than one for everything. Build with native_build, then run native_fuzz with the area as \`leadId\`. For one input you built by hand, use native_replay. Several runs can go on at once.
-4. Look at what was reached, not only at crashes. native_fuzzing says how much of the area's function ran and which lines did not. If a check stops the input, such as a checksum, a magic number or a length, read it, then give better starting inputs or build past it in the test program and say so. "No crash" where the code was never reached says nothing.
+3. Read the code for that question, and get the briefing with research_brief. Then write a test program that calls this area the way a real user of the library does, with the state it expects. Start from a real example of the input. Keep it narrow: one program for one area finds more than one for everything. Build with native_build, then run native_fuzz with the area as \`leadId\`. For one input you built by hand, use native_replay. Several runs can go on at once.
+4. Look at what was reached, not only at crashes. native_fuzzing says whether the test program was any good, what to mend, and which check in the code stopped the inputs. It also says how much of the area's function ran and which lines did not. If a check stops the input, such as a checksum, a magic number or a length, read it, then give better starting inputs or build past it in the test program and say so. "No crash" where the code was never reached says nothing.
 5. End the round with research_end: what you read, what you learned, and what was not tried. Be exact, because this is what the next person or agent starts from. "20 minutes, never got past the checksum" is useful. "No bugs" is not.
 6. Then choose: dig again with a new question, branch with research_add and \`fromId\` when you noticed something next to it, or close the area with \`close\` and move on. Close an area when you can say why more work there is not worth it.
 7. When an area gives you nothing, go to the next one, and come back when you learned something that changes it. research_map lists areas worth another look, with why.
@@ -23,6 +24,8 @@ export const RESEARCH_GUIDE = `Researching C and C++ code is a loop: read, run, 
 When a crash reproduces, read the code at the crash. Say with findings_setOpinion how outside input reaches it, whether the test program broke a rule of the library, and what would fix it, and give the severity you would. Then look for the same mistake elsewhere and branch into it. You never confirm a crash: the tester does.
 A known crash stops the fuzzer from getting further. Correct it in a copy of the file under /src, build a program from the copy next to the normal one, and go on with that. When crashes have one cause, put them under one finding with native_sameCause, and name the program that holds the fix. A crash seen only in the copy still has to be replayed on the code as it is.
 Find out whether each finding is already known, before anybody spends time on reporting it. recon_show with \`text\` set to the function looks through everything that was gathered. Read what matches: the same function is not yet the same bug. When nothing matches, search the web for the function name and the project, and never put private code in a search. Say what you found with \`known\` in findings_setOpinion, also when you could not check.
+${PROGRAM_RULES}
+
 Do not report until every area was worked on or closed and every source file was looked at, or say plainly what is left.`;
 
 export interface AreaView extends CodeArea {
@@ -39,6 +42,8 @@ export interface AreaView extends CodeArea {
   crashedIn: number | null;
   findings: { id: number; status: string; title: string }[];
   learned: string | null; untried: string | null;
+  /** The best test program that ran for it, judged by what was measured. Null when none ran. */
+  tested: Grade['verdict'] | null;
   /** Why it may be worth another look. Worked out from what ran, never from what was said about it. */
   again: string[];
 }
@@ -82,7 +87,7 @@ export function areasOf(e: Engine): AreaView[] {
     const state: AreaView['state'] = runs.some((f) => f.status === 'running') ? 'fuzzing' : open ? 'working' : lead.stopReason !== null ? 'closed' : mine.length ? 'open' : 'not started';
     const own = crashes.filter((c) => c.leadId === a.leadId), named = a.fn ? bare(a.fn) : null;
     const crashedIn = crashes.find((c) => c.source === a.source && (named ? c.trace.split('\n').some((l) => { const m = /^\s*#\d+ 0x[0-9a-f]+ in (.+) \/src\//.exec(l); return !!m && bare(m[1]) === named; }) : c.at?.file === `/src/${a.file}`))?.id ?? null;
-    const again: string[] = [];
+    const again: string[] = [], grades = runs.filter((f) => f.status !== 'running').slice(0, 30).map((f) => gradeRun(e, f)), tested = (['sound', 'weak', 'broken'] as const).find((v) => grades.some((g) => g.verdict === v)) ?? null;
     if (state === 'open' || state === 'closed') {
       const latest = runs[0], s = latest?.stats, what = a.fn ? bare(a.fn) : a.file;
       if (!worked.length && !replays) again.push(latest ? `its fuzzing never ran: ${latest.why.split('. ')[0]}` : 'it was read, but nothing was run');
@@ -90,13 +95,14 @@ export function areasOf(e: Engine): AreaView[] {
       else if (got && !got.covered && !crashedIn) again.push(own.length ? `no input that ended normally reached ${what}. What a crashing input reaches cannot be measured` : `no input ever reached ${what}`);
       else if (got?.covered && got.covered < got.total * 0.6) again.push(`only ${got.covered} of ${got.total} parts of ${what} were reached. Not reached: ${lines(got.unreached)}`);
       if (latest?.status === 'done' && s?.lastGain !== undefined && s.seconds >= 30 && s.lastGain > s.seconds * 0.8) again.push(`fuzzing still reached new code when its ${Math.max(1, Math.round(minutesOf(latest)))} minutes ended`);
+      if (tested === 'broken' && !again.length && !crashedIn) again.push(`no test program for it was sound: ${grades[0].mend[0]}`);
       const odd = own.filter((c) => c.verdict !== 'reproduced' && !c.findingId);
       if (odd.length) again.push(`crash ${odd[0].id} was not counted (${odd[0].verdict})`);
     }
     return {
       ...a, id: lead.id, parentId: lead.parentId, title: lead.title, author: lead.author, state, rounds: mine.length, open: open && { n: open.n, question: open.question },
       ran: { fuzzRuns: worked.length, minutes: Math.round(worked.reduce((s, f) => s + minutesOf(f), 0) * 10) / 10, inputs: worked.reduce((s, f) => s + (f.stats?.runs ?? 0), 0), replays, crashes: own.length },
-      reached: got, crashedIn, findings: findings.filter((f) => f.leadId === a.leadId).map((f) => ({ id: f.id, status: f.status, title: f.title })),
+      reached: got, crashedIn, tested, findings: findings.filter((f) => f.leadId === a.leadId).map((f) => ({ id: f.id, status: f.status, title: f.title })),
       learned: last?.learned ?? null, untried: last?.untried ?? null, again,
     };
   });
@@ -223,6 +229,11 @@ export function registerResearch(e: Engine) {
     },
   });
   e.define({
+    name: 'research.brief', tool: 'agent', effect: 'read', hidden: none, schema: z.object({ id: z.number().int().describe('The area.') }),
+    description: 'Everything needed to write a good test program for an area, gathered from the source: the function, how outside input gets to it, how the project itself calls it, what to set up and free, its types, example inputs, what is known about it, what to watch out for here, and a build recipe to start from. Read it before you write the program.',
+    run: (e, p) => { const a = areaOf(p.id); return { result: briefOf(e, sourceOf(a.source), a) }; },
+  });
+  e.define({
     name: 'research.dig', tool: 'agent', effect: 'draft', hidden: none,
     schema: z.object({ id: z.number().int(), question: z.string().min(1).max(500).describe('The one thing this round should find out.') }),
     description: 'Start a new round on an area, also on one that was closed. Everything from earlier rounds is kept, and fuzzing the same test program goes on from the inputs it found. Returns what earlier rounds left untried.',
@@ -256,7 +267,7 @@ export function registerResearch(e: Engine) {
       if (p.close) e.store.saveLead({ ...e.store.getLead(p.id)!, stopReason: p.learned });
       e.changed('leads');
       const v = areasOf(e).find((x) => x.id === p.id)!;
-      return { result: { area: p.id, round: r.n, state: v.state, ran: v.ran, reached: v.reached, crashedIn: v.crashedIn, again: v.again }, detail: `area ${p.id}, round ${r.n}` };
+      return { result: { area: p.id, round: r.n, state: v.state, ran: v.ran, reached: v.reached, crashedIn: v.crashedIn, tested: v.tested, again: v.again, ...(p.close && v.tested !== 'sound' && !v.findings.length ? { note: v.tested ? 'It is closed, but no sound test program ran for it. The report says so, and does not count it as tested.' : 'It is closed after reading only. The report says so.' } : {}) }, detail: `area ${p.id}, round ${r.n}` };
     },
   });
   e.define({

@@ -43,6 +43,8 @@ Test
   report [--out <file>]  a Markdown report
 
 C and C++ code (needs Docker)
+  brief <area>           what you need to write its test program: code, callers, setup, examples, what is known
+      --out <folder>     also write a recipe and a test program to start from
   build <recipe.json>    build the source in a sealed container. The first time, a person allows it
   replay <program> <input file>     run one input in clean containers and see whether it crashes every time
   fuzz <program>         look for inputs that crash it      --minutes 5  --seeds <file or folder in the source>
@@ -265,12 +267,13 @@ If a command ends with exit code 3, a person has to act: tell them exactly what 
 ${INSTRUCTIONS.split('\n').filter((l) => !ONLY_AI.test(l)).join('\n')}
 - If the app has an AI assistant or uses WebSockets, also read: ${launcher()} guide ai`;
 const CODE_GUIDE = () => `You are using Delicti from a terminal. Commands start with: ${launcher()}
-The text below names tools. In the terminal: research_map and research_show are "research [area]", research_add is "area" and "branch", research_dig is "dig", research_end is "end", research_looked is "looked", native_build is "build", native_fuzz and native_fuzzing are "fuzz", native_replay is "replay". Pass the area with --area <id>. Use any other tool with: call <tool> name=value reason="..."
+The text below names tools. In the terminal: research_map and research_show are "research [area]", research_add is "area" and "branch", research_dig is "dig", research_end is "end", research_looked is "looked", research_brief is "brief", native_build is "build", native_fuzz and native_fuzzing are "fuzz", native_replay is "replay". Pass the area with --area <id>. Use any other tool with: call <tool> name=value reason="..."
 An example round:
   area "Length of a name record" --at src/tinymsg.c:read_name --reach "tinymsg_parse gets the raw message" --priority high
   dig 1 "Is the length checked before the copy?"
-  build recipe.json --area 1            what goes in the recipe: tools native_build
-  fuzz parse --area 1 --minutes 5 --seeds examples
+  brief 1 --out work                    all you need for the test program, and a recipe to start from
+  build work/recipe.json --area 1       what goes in the recipe: tools native_build. "@file" takes a text from a file next to it
+  fuzz area --area 1 --minutes 5 --seeds examples
   end 1 --learned "..." --untried "..." --read src/tinymsg.c:8-14
   branch 1 "Same copy in the note record" --at src/tinymsg.c:read_note
 If a command ends with exit code 3, a person has to act: tell them exactly what it printed and wait. Never answer for them.
@@ -451,6 +454,9 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     if (!file) throw new UsageError('build <recipe.json>. What goes in it: tools native_build');
     let recipe: Record<string, unknown>;
     try { recipe = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) { throw new UsageError(`${file} could not be read as JSON: ${(err as Error).message}`); }
+    // Code is easier to write in a file of its own than inside JSON.
+    const load = (t: unknown) => { if (typeof t !== 'string' || !/^@[^\n]+$/.test(t)) return t; try { return fs.readFileSync(path.resolve(path.dirname(file), t.slice(1)), 'utf8').replace(/\r\n/g, '\n'); } catch { throw new UsageError(`${file} names ${t.slice(1)}, which cannot be read.`); } };
+    recipe = { ...recipe, script: load(recipe.script), ...(recipe.files && typeof recipe.files === 'object' ? { files: Object.fromEntries(Object.entries(recipe.files).map(([k, t]) => [k, load(t)])) } : {}) };
     const { buildId } = need(await c.call('native_build', { ...recipe, reason: v.reason ?? 'Build the source', ...forArea(v), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
     say(`Build ${buildId} started. The first one also prepares the compilers, which takes a few minutes.`);
     for (;;) {
@@ -480,6 +486,11 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
       if (f.stats) say(`  ${f.stats.seconds}s: ${f.stats.runs.toLocaleString('en')} inputs tried, ${f.stats.perSecond.toLocaleString('en')} a second, ${f.stats.reached} places reached, ${plural(f.stats.crashes, 'crash').replace(/crashs$/, 'crashes')}`);
       if (f.status === 'running') continue;
       say(`${f.log ? `${f.log}\n` : ''}\n${f.status === 'done' ? 'Done.' : 'Failed.'} ${f.why}`);
+      const t = f.testProgram;
+      if (t) {
+        say(`Test program: ${t.verdict.toUpperCase()}.${t.good.length ? ` ${t.good.join(', ').replace(/^./, (x: string) => x.toUpperCase())}.` : ''}${t.mend.map((m: string) => `\n  ${m}`).join('')}`);
+        if (t.stuck.length) say(`Where inputs stop:\n${t.stuck.map((b: any) => `  ${b.file}:${b.line}  ${b.code}\n      ${b.why}`).join('\n')}`);
+      }
       if (f.area) say(`${f.area.function ?? f.area.file}: ${reachedLine(f.area.reached, f.area.crashedIn)}`);
       if (f.functions) {
         say(`Functions of the project that ran: ${f.functions.ran} of ${f.functions.total}.`);
@@ -503,6 +514,28 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     const r = need(await c.call('native_sameCause', { findingId: int(keep, 'The finding number'), findings: rest.map((x) => int(x, 'A finding number')), crashes: ((v.crash ?? []) as string[]).map((x) => int(x, '--crash')), why: await value(v.why), ...(v.fixed ? { fixedProgram: v.fixed } : {}), ...(v.build ? { buildId: int(v.build, '--build') } : {}), reason: v.why.slice(0, 300) }));
     say(`Finding ${r.findingId} now also covers ${plural(r.crashes.length, 'crash').replace(/crashs$/, 'crashes')}. ${r.checked}`);
   },
+  async brief(args) {
+    const { values: v, positionals: [id] } = parse(args, { out: { type: 'string' } });
+    const b = need(await c.call('research_brief', { id: int(id, 'The area number') }));
+    const code = (t: string, list: any[]) => { for (const x of list) say(`\n${t} ${x.function ?? x.type}, ${x.at}\n${x.code}`); };
+    say(b.target.code ? `${b.target.signature}\n${b.target.at}\n${b.target.code}` : `${b.target.at} defines:\n  ${b.target.defines.join('\n  ')}`);
+    if (b.outsideInput) say(`\nOutside input: ${b.outsideInput}`);
+    if (b.wayIn.length) say(`\nA user of the library gets there by: ${b.wayIn.slice(0, 5).join('; ')}\nDeclared in ${b.header}`);
+    code('Called from', b.callers); code('Used by the project itself in', b.usedInTestsOrExamples); code('Type', b.types);
+    if (b.setup.length) say(`\nTo set up and clean up:\n  ${b.setup.join('\n  ')}`);
+    if (b.known.length) say(`\nAlready known here:\n  ${b.known.join('\n  ')}`);
+    if (b.testProgramsInTheProject.length) say(`\nThe project has fuzz tests of its own: ${b.testProgramsInTheProject.join(', ')}`);
+    if (b.startingInputs.length) say(`\nReal files to start from, with fuzz --seeds:\n  ${b.startingInputs.map((x: any) => `${x.folder}  ${plural(x.files, 'file')}, ${x.kinds.join(' ')}`).join('\n  ')}`);
+    if (b.words) say(`\n${b.words}`);
+    if (b.tips.length) say(`\nWatch out here:\n${b.tips.map((t: string) => `  - ${t}`).join('\n')}`);
+    if (!v.out) { say(`\nTo start from a recipe and a test program that already fit this project: brief ${id} --out <folder>`); return; }
+    const dir = path.resolve(v.out), files: [string, string][] = [['build.sh', b.recipe.script], ...Object.entries<string>(b.recipe.files), ['recipe.json', `${JSON.stringify({ script: '@build.sh', files: Object.fromEntries(Object.keys(b.recipe.files).map((k) => [k, `@${k}`])), programs: b.recipe.programs }, null, 2)}\n`]];
+    const there = files.filter(([n]) => fs.existsSync(path.join(dir, n)));
+    if (there.length) throw new UsageError(`${dir} already has ${there.map(([n]) => n).join(', ')}. Name another folder.`);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [n, t] of files) fs.writeFileSync(path.join(dir, n), t);
+    say(`\nWritten to ${dir}: ${files.map(([n]) => n).join(', ')}\nPut the call into ${files[1][0]}, check build.sh, then: build ${path.join(v.out, 'recipe.json')} --area ${id}, and fuzz area --area ${id}`);
+  },
   research: (args) => research(parse(args, {}).positionals[0]),
   area(args) { const { values: v, positionals: [title] } = parse(args, AREA); return addArea(title, v); },
   branch(args) { const { values: v, positionals: [id, title] } = parse(args, AREA); return addArea(title, v, int(id, 'The area number')); },
@@ -513,6 +546,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     say(`Round ${r.round} on area ${r.area} is open.`);
     for (const b of r.before) say(`  Round ${b.round} asked: ${b.question}\n    learned: ${b.learned}\n    not tried: ${b.untried || 'not said'}`);
     if (r.again.length) say(`Worth knowing: ${r.again.join('; ')}.`);
+    say(`What you need to write its test program: brief ${r.area}`);
     say(`Run things with --area ${r.area}. End it with: end ${r.area} --learned "..." --untried "..."`);
   },
   async end(args) {
