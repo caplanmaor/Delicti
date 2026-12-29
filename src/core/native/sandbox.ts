@@ -12,8 +12,10 @@ export const DEFAULT_NATIVE_LIMITS: NativeLimits = { memoryMb: 2048, cpus: 2, di
 
 export interface BuildJob { source: SourceRoot; script: string; files: Record<string, string>; programs: Program[]; hosts: string[]; limits: NativeLimits; signal: AbortSignal }
 export interface BuildResult { ok: boolean; why: string; log: string; image: string | null; skipped: string[]; refused: string[] }
-export interface FuzzStats { runs: number; perSecond: number; reached: number; inputs: number; crashes: number; seconds: number }
-export interface FuzzResult { started: boolean; stats: FuzzStats; log: string; /** Smallest first, with what the program printed for each, or null if there was no time to see. */ crashes: { input: Buffer; output: string | null }[]; corpus: Buffer[] }
+export interface FuzzStats { runs: number; perSecond: number; reached: number; inputs: number; crashes: number; seconds: number; /** The second at which it last reached new code. */ lastGain?: number }
+/** How much of one function of the project ran, and the lines in it that did not. */
+export interface Reached { fn: string; file: string; line: number; covered: number; total: number; unreached: number[] }
+export interface FuzzResult { started: boolean; stats: FuzzStats; log: string; /** Smallest first, with what the program printed for each, or null if there was no time to see. */ crashes: { input: Buffer; output: string | null }[]; corpus: Buffer[]; /** Null when it could not be measured. */ reached: Reached[] | null }
 export interface RunResult { exitCode: number | null; output: string; ms: number; timedOut: boolean }
 
 /** Where C and C++ projects get their packages. Everything else is refused while building, and nothing is reachable afterwards. */
@@ -24,8 +26,8 @@ const TOOLS = `FROM ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang llvm lld libclang-rt-18-dev make cmake ninja-build autoconf automake libtool pkg-config bison flex git python3 ca-certificates curl patch xz-utils && rm -rf /var/lib/apt/lists/*
 `;
 const LABEL = ['--label', 'dev.delicti=1'];
-/** The last one lets the fuzzer see which code an input reaches, and does nothing in other programs. */
-export const CFLAGS = '-g -O1 -fno-omit-frame-pointer -fsanitize=address,fuzzer-no-link';
+/** The last one lets the fuzzer see which code an input reaches, and does nothing in other programs. Without -fno-inline, small functions vanish into their callers and nobody can see whether they ran. */
+export const CFLAGS = '-g -O1 -fno-inline -fno-omit-frame-pointer -fsanitize=address,fuzzer-no-link';
 const ASAN = 'abort_on_error=0:exitcode=77:detect_leaks=0:symbolize=1:allocator_may_return_null=1:handle_abort=1';
 
 /** The only way out of a build container. It passes on requests to the listed hosts, and never to a private address. */
@@ -123,6 +125,25 @@ export function parseStats(text: string): FuzzStats | null {
   return { runs, reached, inputs, crashes, seconds, perSecond: Math.round(runs / Math.max(1, seconds)) };
 }
 
+/** What libFuzzer prints with -print_coverage=1. Only the project's own functions count. */
+export function parseReached(text: string): Reached[] {
+  const out: Reached[] = [];
+  let at: Reached | null = null;
+  for (const l of text.split('\n')) {
+    const f = /^(?:UN)?COVERED_FUNC: hits: \d+ edges: (\d+)\/(\d+) (.+) (\/\S.*?):(\d+)(?::\d+)?$/.exec(l);
+    if (f) {
+      const file = path.posix.normalize(f[4]);
+      at = file.startsWith('/src/') ? { fn: f[3], file, line: Number(f[5]), covered: Number(f[1]), total: Number(f[2]), unreached: [] } : null;
+      if (at) out.push(at);
+      continue;
+    }
+    const u = /^\s+UNCOVERED_PC: (\/\S.*?):(\d+)(?::\d+)?$/.exec(l);
+    if (u && at && Number(u[2]) && path.posix.normalize(u[1]) === at.file && !at.unreached.includes(Number(u[2])) && at.unreached.length < 100) at.unreached.push(Number(u[2]));
+  }
+  for (const f of out) f.unreached.sort((a, b) => a - b);
+  return out;
+}
+
 const MAX_SEEDS = 2000, MAX_CRASHES = 200, MAX_CORPUS_BYTES = 8_000_000;
 /**
  * Runs inside the container. Starting inputs come in as one base64 line each, up to an empty line. What was found goes out the same way,
@@ -136,7 +157,8 @@ until=$(($(date +%s)+60))
 said() { if [ "$1" = crash ] && [ "$(date +%s)" -lt $until ]; then printf ' '; timeout -k 1 10 "$prog" "$2" 2>&1 < /dev/null | head -c 20000 | base64 -w0; fi; }
 out() { while read -r f; do printf '%s %s ' "$mark" "$1"; base64 -w0 "$f"; said "$1" "$f"; echo; done; }
 find /tmp/a -name 'crash-*' -size -1000k -printf '%s %p\\n' | sort -n | head -${MAX_CRASHES} | cut -d' ' -f2- | out crash
-find /tmp/c -type f -size -100k -printf '%s %p\\n' | sort -n | head -${MAX_SEEDS} | cut -d' ' -f2- | out input`;
+find /tmp/c -type f -size -100k -printf '%s %p\\n' | sort -n | head -${MAX_SEEDS} | cut -d' ' -f2- | out input
+printf '%s cover ' "$mark"; timeout -k 1 45 "$prog" -runs=0 -print_coverage=1 /tmp/c 2>&1 < /dev/null | grep -aE '^(UN)?COVERED_FUNC|^ +UNCOVERED_PC' | head -c 20000000 | base64 -w0; echo`;
 
 export function fuzzArgs(image: string, name: string, mark: string, program: string, seconds: number, l: NativeLimits): string[] {
   const jobs = Math.max(1, Math.floor(l.cpus)), scratch = Math.max(32, Math.round(l.memoryMb / 4));
@@ -267,21 +289,21 @@ export class DockerSandbox implements Sandbox {
         recent = (recent + d.toString('utf8')).slice(-20_000);
         const s = parseStats(recent);
         if (!s) return;
-        stats = s; started = true;
-        if (Date.now() - told > 2000) { told = Date.now(); onStats(s); }
+        stats = { ...s, lastGain: s.reached > stats.reached ? s.seconds : stats.lastGain ?? 0 }; started = true;
+        if (Date.now() - told > 2000) { told = Date.now(); onStats(stats); }
       },
     });
     if (r.code === 125) throw new Error(`Docker could not start the program: ${r.output.trim().slice(-400)}`);
     const found = { crash: [] as FuzzResult['crashes'], input: [] as Buffer[] };
-    let kept = 0;
+    let kept = 0, reached: Reached[] | null = null;
     for (const line of Buffer.concat(out).toString('latin1').split('\n')) {
-      const m = /^(\w{32}) (crash|input) ([\w+/=]*)(?: ([\w+/=]*))?$/.exec(line);
+      const m = /^(\w{32}) (crash|input|cover) ([\w+/=]*)(?: ([\w+/=]*))?$/.exec(line);
       if (!m || m[1] !== mark) continue;
       const data = Buffer.from(m[3], 'base64');
-      if (m[2] === 'crash') found.crash.push({ input: data, output: m[4] === undefined ? null : Buffer.from(m[4], 'base64').toString('utf8') });
+      if (m[2] === 'cover') { const list = parseReached(data.toString('utf8')); reached = list.length ? list : null; } else if (m[2] === 'crash') found.crash.push({ input: data, output: m[4] === undefined ? null : Buffer.from(m[4], 'base64').toString('utf8') });
       else if ((kept += data.length) <= MAX_CORPUS_BYTES) found.input.push(data);
     }
-    return { started, stats, log: r.output, crashes: found.crash, corpus: found.input };
+    return { started, stats, log: r.output, crashes: found.crash, corpus: found.input, reached };
   }
 
   async run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult> {

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { INSTRUCTIONS } from '../core/mcp.js';
+import { lines, RESEARCH_GUIDE } from '../core/native/research.js';
 import { plain, recipeText } from '../core/native/recipe.js';
 import type { ActionResult } from '../core/types.js';
 import { Client } from './client.js';
@@ -43,11 +44,19 @@ C and C++ code (needs Docker)
   build <recipe.json>    build the source in a sealed container. The first time, a person allows it
   replay <program> <input file>     run one input in clean containers and see whether it crashes every time
   fuzz <program>         look for inputs that crash it      --minutes 5  --seeds <file or folder in the source>
+  research               the areas of the code picked for research, what was tried on each, and what is left
+  research <area>        every round on one area
+  area "<title>" --at src/parser.c:parse   add one    --reach <how input gets there>  --priority high|medium|low
+  branch <area> "<title>"          a new area next to it. --at as above, or the same place
+  dig <area> "<question>"          start a round on it, also after a dead end. Then build, fuzz and replay with --area <id>
+  end <area> --learned <text> --untried <text>      end the round    --read <files, with commas>  --close
+  looked <files or folders> --note <why>            nothing in these needs research
   crashes [id]           what crashed      --save <file>  the input that did it
 
 Everything else
   guide                  how to test with Delicti. Agents: read this first
       guide ai           the part on AI assistants and WebSockets
+      guide code         how to research C and C++ code
   tools [name]           every tool, or one tool with its parameters
   call <tool> [name=value ...]      use any tool. Or one JSON object, - for standard input, or @file
   run <address>          an unattended test by the built-in agent with your own API key, for CI. See: run --help
@@ -122,7 +131,10 @@ async function status() {
   const last = need<any>(await c.call('traffic_list', { limit: 3 }));
   const recent = (Array.isArray(last) ? last : last.requests ?? last.rows ?? []) as any[];
   if (recent.length === 3 && recent.every((r) => r.status === null)) say('The last 3 requests got no answer: the target may have stopped.');
-  if (!i.scope.length) say('There is only code here, and nothing to send requests to. Begin with: build <recipe.json>. What goes in it: tools native_build');
+  if (!i.scope.length) {
+    if (cov.left.length) say(`Left to do: ${cov.left.join(', ')}. See: research`);
+    else say(`There is only code here, and nothing to send requests to. ${need<any>(await c.call('research_map')).areas.length ? 'Nothing is left on the list. See: research' : 'Begin with: guide code'}`);
+  }
   else if (!cov.total && !cov.left.length) say('Nothing was sent yet. Begin with: send GET /');
   else say(cov.left.length ? `Left to do: ${cov.left.join(', ')}. See: coverage` : 'Nothing is left on the list of checks.');
   const wait = need<any[]>(await c.call('approvals_list', { status: 'pending' }));
@@ -233,10 +245,23 @@ Examples:
   Looking for hidden addresses: put this in a file and use: call bulk_save @file. Then: call bulk_run id=<its id> reason="..."
   {"title":"Hidden paths","target":{"scheme":"http","host":"localhost","port":3000},"raw":"GET /§x§ HTTP/1.1\\r\\nHost: localhost:3000\\r\\nCookie: sid={{secret:...}}\\r\\nConnection: close\\r\\n\\r\\n","type":"sniper","payloadSets":[["api/admin","api/admin/users","api/export"]],"reason":"Look for addresses no page links to"}
 A normal test: start, look around with send, sign in each test account with send and make users with user, add leads, test them, run coverage, close what it lists, then report.
+C and C++ code: read "guide code" instead of the rest of this.
 If a command ends with exit code 3, a person has to act: tell them exactly what it printed and wait. Never answer for them.
 
 ${INSTRUCTIONS.split('\n').filter((l) => !ONLY_AI.test(l)).join('\n')}
 - If the app has an AI assistant or uses WebSockets, also read: ${launcher()} guide ai`;
+const CODE_GUIDE = () => `You are using Delicti from a terminal. Commands start with: ${launcher()}
+The text below names tools. In the terminal: research_map and research_show are "research [area]", research_add is "area" and "branch", research_dig is "dig", research_end is "end", research_looked is "looked", native_build is "build", native_fuzz and native_fuzzing are "fuzz", native_replay is "replay". Pass the area with --area <id>. Use any other tool with: call <tool> name=value reason="..."
+An example round:
+  area "Length of a name record" --at src/tinymsg.c:read_name --reach "tinymsg_parse gets the raw message" --priority high
+  dig 1 "Is the length checked before the copy?"
+  build recipe.json --area 1            what goes in the recipe: tools native_build
+  fuzz parse --area 1 --minutes 5 --seeds examples
+  end 1 --learned "..." --untried "..." --read src/tinymsg.c:8-14
+  branch 1 "Same copy in the note record" --at src/tinymsg.c:read_note
+If a command ends with exit code 3, a person has to act: tell them exactly what it printed and wait. Never answer for them.
+
+${RESEARCH_GUIDE}`;
 const ONLY_AI = /^- (AI features|WebSockets):/;
 
 async function approve(args: string[]) {
@@ -284,6 +309,58 @@ async function openApp() {
   say('Opening the desktop app.');
 }
 
+const forArea = (v: { area?: string; lead?: string }) => (v.area || v.lead ? { leadId: int(v.area ?? v.lead, v.area ? '--area' : '--lead') } : {});
+const reachedLine = (r: any) => (!r ? 'not measured by any run yet' : `${r.covered} of ${r.total} parts reached${r.unreached.length ? `. Not reached: ${lines(r.unreached)}` : ''}`);
+const placeOf = (a: any) => `${a.file}${a.fn ? `:${a.fn}` : ''}`;
+const ranLine = (r: any) => [r.fuzzRuns ? `${r.minutes} min fuzzed` : '', r.replays ? `${plural(r.replays, 'input')} replayed` : ''].filter(Boolean).join(', ');
+
+async function research(id?: string) {
+  if (id) {
+    const { area: a, note, from, branches, rounds } = need(await c.call('research_show', { id: int(id, 'The area number') }));
+    say(`Area ${a.id}: ${a.title}\n${placeOf(a)}, ${a.priority} priority, ${a.state}${from ? `. Branched from area ${from.id} (${from.title})` : ''}`);
+    say(`Outside input gets here: ${a.reach || 'not known yet'}`);
+    if (note) say(note);
+    say(`${a.fn ?? a.file}: ${reachedLine(a.reached)}`);
+    for (const f of a.findings) say(`Finding ${f.id}, ${f.status === 'confirmed' ? 'confirmed' : 'needs review'}: ${f.title}`);
+    for (const r of rounds) {
+      say(`\nRound ${r.n}${r.ended === null ? ', open' : r.closed ? ', closed the area' : ''} (${r.author.replace(/^agent:/, '')}, ${new Date(r.ts).toLocaleString('sv').slice(0, 16)})\n  Question: ${r.question}`);
+      if (r.read.length) say(`  Read: ${r.read.join(', ')}`);
+      for (const f of r.fuzzing) say(`  Fuzzed ${f.program}, run ${f.id}: ${f.stats ? `${Math.round(f.stats.seconds / 6) / 10} min, ${f.stats.runs.toLocaleString('en')} inputs, ${f.stats.reached} places reached. ` : ''}${f.status === 'running' ? 'Still running.' : f.why}`);
+      if (r.replays) say(`  Replayed ${plural(r.replays, 'input')}`);
+      for (const x of r.crashes) say(`  Crash ${x.id}: ${x.type}${x.at ? ` in ${x.at.fn}` : ''}, ${x.verdict}${x.findingId ? `, finding ${x.findingId}` : ''}`);
+      if (r.learned) say(`  Learned: ${r.learned}`);
+      if (r.untried) say(`  Not tried: ${r.untried}`);
+    }
+    if (branches.length) say(`\nBranches: ${branches.map((b: any) => `${b.id} ${b.title} (${b.state})`).join(', ')}`);
+    if (a.again.length) say(`\nWorth another look: ${a.again.join('; ')}.\nGo on with: dig ${a.id} "<question>"`);
+    return;
+  }
+  const m = need(await c.call('research_map')), areas = m.areas as any[];
+  if (!areas.length) say('No areas yet. Read the code, then add the places worth testing with: area "<title>" --at src/parser.c:parse --reach "<how outside input gets there>"');
+  const rank: Record<string, number> = { high: 0, medium: 1, low: 2 }, ids = new Set(areas.map((a) => a.id));
+  const show = (a: any, depth: number) => {
+    const pad = '  '.repeat(depth);
+    say(`${pad}#${a.id}  ${a.title}  [${a.state}${a.priority === 'medium' ? '' : `, ${a.priority} priority`}]`);
+    say(`${pad}    ${[placeOf(a), plural(a.rounds, 'round'), ranLine(a.ran), a.reached ? `${a.reached.covered} of ${a.reached.total} parts reached` : ''].filter(Boolean).join(' | ')}`);
+    for (const f of a.findings) say(`${pad}    FINDING ${f.id}, ${f.status === 'confirmed' ? 'confirmed' : 'needs review'}: ${f.title}`);
+    if (a.open) say(`${pad}    round ${a.open.n}: ${a.open.question}`);
+    else if (a.learned) say(`${pad}    learned: ${a.learned.length > 160 ? `${a.learned.slice(0, 160)}...` : a.learned}`);
+    if (a.again.length) say(`${pad}    dig again? ${a.again.join('; ')}`);
+    for (const b of areas.filter((x) => x.parentId === a.id)) show(b, depth + 1);
+  };
+  for (const a of areas.filter((x) => !ids.has(x.parentId)).sort((x, y) => rank[x.priority] - rank[y.priority] || x.id - y.id)) show(a, 0);
+  if (m.files.total) say(`\nSource files looked at: ${m.files.total - m.files.left} of ${m.files.total}.${m.files.left ? ` Not yet: ${m.files.notLookedAt.slice(0, 15).map((f: any) => f.file).join(', ')}${m.files.left > 15 ? ` and ${m.files.left - 15} more` : ''}` : ''}`);
+  if (m.next) say(`Next. ${m.next}`);
+}
+async function addArea(title: string | undefined, args: { at?: string; reach?: string; priority?: string; note?: string; source?: string }, from?: number) {
+  if (!title || (!args.at && !from)) throw new UsageError(from ? 'branch <area> "<title>" --at src/parser.c:parse' : 'area "<title>" --at src/parser.c:parse --reach "<how outside input gets there>"');
+  // The first colon ends the file, so that a C++ name such as Parser::read stays whole.
+  const m = /^((?:[A-Za-z]:[\\/])?[^:]+)(?::(.+))?$/.exec(args.at ?? '');
+  const r = need(await c.call('research_add', { title, ...(m ? { file: m[1], ...(m[2] ? { function: m[2] } : {}) } : {}), ...(from ? { fromId: from } : {}), ...(args.reach ? { reach: args.reach } : {}), ...(args.priority ? { priority: args.priority } : {}), ...(args.note ? { note: args.note } : {}), ...(args.source ? { source: args.source } : {}), reason: 'Added from the command line' }));
+  say(`Area ${r.id}: ${r.title} (${r.file}${r.function ? `:${r.function}` : ''}).${r.note ? `\n${r.note.replace('research_show', `research ${r.samePlace[0]}`)}` : ''}\nStart on it with: dig ${r.id} "<question>"`);
+}
+const AREA = { at: { type: 'string' }, reach: { type: 'string' }, priority: { type: 'string' }, note: { type: 'string' }, source: { type: 'string' } } as const;
+
 const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> = {
   async start(args) {
     const { values: v, positionals: [target] } = parse(args, { new: { type: 'boolean' }, name: { type: 'string' }, source: { type: 'string' }, depth: { type: 'string' } });
@@ -296,7 +373,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     try { await c.control('open', { target, fresh: v.new, name: v.name, source: v.source && path.resolve(v.source) }); } catch (err) { if (!was) await c.stop(); throw err; }
     if (v.depth) await c.control('depth', { depth: v.depth });
     await status();
-    if (!was) say(`\nNew to Delicti? Read: ${launcher()} guide`);
+    if (!was) say(`\nNew to Delicti? Read: ${launcher()} guide${target ? '' : ' code'}`);
   },
   status,
   async stop() { say((await c.stop()) ? 'Stopped. Run start to go on later.' : 'No test was open.'); },
@@ -317,11 +394,11 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
   },
   'access-test': accessTest,
   async build(args) {
-    const { values: v, positionals: [file] } = parse(args, { reason: { type: 'string' }, lead: { type: 'string' }, approval: { type: 'string' } });
+    const { values: v, positionals: [file] } = parse(args, { reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' }, approval: { type: 'string' } });
     if (!file) throw new UsageError('build <recipe.json>. What goes in it: tools native_build');
     let recipe: Record<string, unknown>;
     try { recipe = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) { throw new UsageError(`${file} could not be read as JSON: ${(err as Error).message}`); }
-    const { buildId } = need(await c.call('native_build', { ...recipe, reason: v.reason ?? 'Build the source', ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
+    const { buildId } = need(await c.call('native_build', { ...recipe, reason: v.reason ?? 'Build the source', ...forArea(v), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
     say(`Build ${buildId} started. The first one also prepares the compilers, which takes a few minutes.`);
     for (;;) {
       const b = need(await c.call('native_builds', { id: buildId, waitSeconds: 60, logLines: 60 }));
@@ -331,27 +408,58 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     }
   },
   async replay(args) {
-    const { values: v, positionals: [program, file] } = parse(args, { build: { type: 'string' }, runs: { type: 'string' }, reason: { type: 'string' }, lead: { type: 'string' } });
+    const { values: v, positionals: [program, file] } = parse(args, { build: { type: 'string' }, runs: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' } });
     if (!program || !file) throw new UsageError('replay <program> <input file>');
     if (!fs.existsSync(file)) throw new UsageError(`There is no file ${file}.`);
-    const r = need(await c.call('native_replay', { program, base64: fs.readFileSync(file).toString('base64'), reason: v.reason ?? `Replay ${path.basename(file)}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...(v.runs ? { runs: int(v.runs, '--runs') } : {}), ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}) }));
+    const r = need(await c.call('native_replay', { program, base64: fs.readFileSync(file).toString('base64'), reason: v.reason ?? `Replay ${path.basename(file)}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...(v.runs ? { runs: int(v.runs, '--runs') } : {}), ...forArea(v) }));
     say(`${r.verdict === 'reproduced' ? 'CRASH REPRODUCED, needs review' : r.verdict === 'no-crash' ? 'No crash' : `Not counted (${r.verdict})`}. ${r.why}${r.crashId ? `\nCrash ${r.crashId}${r.findingId ? `, finding ${r.findingId}` : ''}\n\n${r.trace}` : r.output ? `\n\n${r.output}` : ''}`);
   },
   async fuzz(args) {
-    const { values: v, positionals: [program] } = parse(args, { minutes: { type: 'string' }, seeds: { type: 'string', multiple: true }, build: { type: 'string' }, reason: { type: 'string' }, lead: { type: 'string' } });
+    const { values: v, positionals: [program] } = parse(args, { minutes: { type: 'string' }, seeds: { type: 'string', multiple: true }, build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' } });
     if (!program) throw new UsageError('fuzz <program> --minutes 5 --seeds tests/data');
     const minutes = v.minutes ? Number(v.minutes) : 5;
     if (!(minutes >= 0.1 && minutes <= 60)) throw new UsageError('--minutes has to be from 0.1 to 60.');
-    const { fuzzId, startingInputs } = need(await c.call('native_fuzz', { program, minutes, seeds: ((v.seeds ?? []) as string[]).map(unmangle), reason: v.reason ?? `Fuzz ${program}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}) }));
+    const { fuzzId, startingInputs } = need(await c.call('native_fuzz', { program, minutes, seeds: ((v.seeds ?? []) as string[]).map(unmangle), reason: v.reason ?? `Fuzz ${program}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v) }));
     say(`Fuzzing ${program} for ${minutes} minutes from ${plural(startingInputs, 'starting input')}. Run ${fuzzId}.`);
     for (;;) {
       const f = need(await c.call('native_fuzzing', { id: fuzzId, waitSeconds: 30 }));
       if (f.stats) say(`  ${f.stats.seconds}s: ${f.stats.runs.toLocaleString('en')} inputs tried, ${f.stats.perSecond.toLocaleString('en')} a second, ${f.stats.reached} places reached, ${plural(f.stats.crashes, 'crash').replace(/crashs$/, 'crashes')}`);
       if (f.status === 'running') continue;
       say(`${f.log ? `${f.log}\n` : ''}\n${f.status === 'done' ? 'Done.' : 'Failed.'} ${f.why}`);
+      if (f.area) say(`${f.area.function ?? f.area.file}: ${reachedLine(f.area.reached)}`);
+      if (f.functions) {
+        say(`Functions of the project that ran: ${f.functions.ran} of ${f.functions.total}.`);
+        for (const x of f.functions.partly.slice(0, 8)) say(`  ${x.reached} parts of ${x.function}. Not reached: ${lines(x.linesNotReached)}`);
+        if (f.functions.never.length) say(`  Never ran: ${f.functions.never.slice(0, 12).join(', ')}${f.functions.total - f.functions.ran > 12 ? ` and ${f.functions.total - f.functions.ran - 12} more` : ''}`);
+      }
       for (const x of f.crashes) say(`  crash ${x.id}  ${x.verdict}  ${x.type}${x.at ? ` in ${x.at.fn} (${x.at.file}:${x.at.line})` : ''}${x.findingId ? `, finding ${x.findingId}` : ''}`);
       return f.status === 'done' ? 0 : 1;
     }
+  },
+  research: (args) => research(parse(args, {}).positionals[0]),
+  area(args) { const { values: v, positionals: [title] } = parse(args, AREA); return addArea(title, v); },
+  branch(args) { const { values: v, positionals: [id, title] } = parse(args, AREA); return addArea(title, v, int(id, 'The area number')); },
+  async dig(args) {
+    const { positionals: [id, question] } = parse(args, {});
+    if (!question) throw new UsageError('dig <area> "<question>"');
+    const r = need(await c.call('research_dig', { id: int(id, 'The area number'), question, reason: question }));
+    say(`Round ${r.round} on area ${r.area} is open.`);
+    for (const b of r.before) say(`  Round ${b.round} asked: ${b.question}\n    learned: ${b.learned}\n    not tried: ${b.untried || 'not said'}`);
+    if (r.again.length) say(`Worth knowing: ${r.again.join('; ')}.`);
+    say(`Run things with --area ${r.area}. End it with: end ${r.area} --learned "..." --untried "..."`);
+  },
+  async end(args) {
+    const { values: v, positionals: [id] } = parse(args, { learned: { type: 'string' }, untried: { type: 'string' }, read: { type: 'string', multiple: true }, close: { type: 'boolean' } });
+    if (!v.learned || !v.untried) throw new UsageError('end <area> --learned "<what it showed>" --untried "<what was not tried>" --read src/parser.c:40-90 [--close]');
+    const r = need(await c.call('research_end', { id: int(id, 'The area number'), learned: await value(v.learned), untried: await value(v.untried), read: (v.read ?? []).flatMap((x) => x.split(',')).map((x) => x.trim()).filter(Boolean), close: !!v.close, reason: 'End the round' }));
+    say(`Round ${r.round} on area ${r.area} is ended${r.state === 'closed' ? ', and the area is closed' : ''}. In all: ${ranLine(r.ran) || 'nothing was run'}. ${r.reached ? reachedLine(r.reached) : 'How much was reached is not measured yet'}.`);
+    if (r.again.length) say(`Worth another look: ${r.again.join('; ')}.`);
+  },
+  async looked(args) {
+    const { values: v, positionals } = parse(args, { note: { type: 'string' }, source: { type: 'string' } });
+    if (!positionals.length || !v.note) throw new UsageError('looked <files or folders> --note "<why nothing in them needs research>"');
+    const r = need(await c.call('research_looked', { paths: positionals, note: v.note, ...(v.source ? { source: v.source } : {}), reason: v.note }));
+    say(`${r.left} of ${plural(r.total, 'source file')} left to look at.`);
   },
   async crashes(args) {
     const { values: v, positionals: [id] } = parse(args, { save: { type: 'string' } });
@@ -372,7 +480,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     const md = need(await c.call('findings_report')).markdown as string;
     if (v.out) { fs.writeFileSync(v.out, md, 'utf8'); say(`Saved ${path.resolve(v.out)}`); } else say(md);
   },
-  guide: ([part]) => say(part === 'ai' ? INSTRUCTIONS.split('\n').filter((l) => ONLY_AI.test(l)).join('\n') : GUIDE()),
+  guide: ([part]) => say(part === 'code' ? CODE_GUIDE() : part === 'ai' ? INSTRUCTIONS.split('\n').filter((l) => ONLY_AI.test(l)).join('\n') : GUIDE()),
   async tools([name]) {
     const all = await c.tools();
     if (!name) { for (const t of all) say(`${t.name}${t.annotations.readOnlyHint ? '' : ' *'}\n    ${t.description.split(/(?<=\.)\s/)[0]}`); say('\n* needs a reason. Parameters: tools <name>'); return; }

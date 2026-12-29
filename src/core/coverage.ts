@@ -1,3 +1,4 @@
+import { unfinishedResearch } from './native/research.js';
 import type { Engine } from './engine.js';
 import type { Finding, RequestSummary } from './types.js';
 import type { Store } from './store.js';
@@ -257,10 +258,12 @@ const HOW: Record<Check, string> = {
  * and an outside agent sees it with the coverage and the report.
  */
 export function unfinishedWork(e: Engine): { short: string[]; tell: string } | null {
-  if (!e.scope.include.length) return null;
+  const code = unfinishedResearch(e);
+  if (!e.scope.include.length) return code;
+  const areas = new Set(e.store.listAreas().map((a) => a.leadId));
   const g = graphOf(e.store, e.scope);
   const untested = g.endpoints.filter((x) => !x.leadIds.length && !x.requests).map((x) => x.path);
-  const idle = g.leads.filter((l) => l.kind === 'lead' && l.status === 'idea').map((l) => `lead ${l.id} (${l.title})`);
+  const idle = g.leads.filter((l) => l.kind === 'lead' && l.status === 'idea' && !areas.has(l.id)).map((l) => `lead ${l.id} (${l.title})`);
   const c = coverageOf(e);
   const near = new Set(c.neighbours.map((n) => `${n.check} ${n.path}`));
   // Extra fields are named one by one among the skipped checks.
@@ -269,7 +272,7 @@ export function unfinishedWork(e: Engine): { short: string[]; tell: string } | n
   const count = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
   const short = [
     untested.length ? `${count(untested.length, 'endpoint')} with no lead` : '', idle.length ? `${count(idle.length, 'lead')} not tested` : '',
-    near.size ? `${count(near.size, 'check')} next to a finding not made` : '', n ? `${count(n, 'other check')} not made` : '', ...c.skipped.map((s) => s.short),
+    near.size ? `${count(near.size, 'check')} next to a finding not made` : '', n ? `${count(n, 'other check')} not made` : '', ...c.skipped.map((s) => s.short), ...(code?.short ?? []),
   ].filter(Boolean);
   if (!short.length) return null;
   const takes = (p: string) => c.rows.find((r) => r.path === p)!.checks.input.why.replace(/^Takes |\.$/g, '');
@@ -280,7 +283,7 @@ export function unfinishedWork(e: Engine): { short: string[]; tell: string } | n
   }).join('');
   return {
     short,
-    tell: `${untested.length ? ` Endpoints with no lead: ${untested.slice(0, 40).join(', ')}.` : ''}${idle.length ? ` Leads with nothing sent: ${idle.slice(0, 20).join(', ')}.` : ''}${nearText}${n ? ` Checks not made yet: ${open.map((x) => list(x.check, x.paths)).join('; ')}.` : ''}${c.skipped.map((s) => ` ${s.tell}`).join('')}`.trim(),
+    tell: `${untested.length ? ` Endpoints with no lead: ${untested.slice(0, 40).join(', ')}.` : ''}${idle.length ? ` Leads with nothing sent: ${idle.slice(0, 20).join(', ')}.` : ''}${nearText}${n ? ` Checks not made yet: ${open.map((x) => list(x.check, x.paths)).join('; ')}.` : ''}${c.skipped.map((s) => ` ${s.tell}`).join('')}${code ? ` ${code.tell}` : ''}`.trim(),
   };
 }
 

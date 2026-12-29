@@ -5,6 +5,7 @@ import { looksText, parseRequest, prepareRaw, urlOf } from './httpText.js';
 import { groupResults, MARK, plan, positions } from './bulk.js';
 import { graphOf, isWithin, normalizeEndpoint, viewLeads } from './leads.js';
 import { inScope } from './scope.js';
+import { closeArea } from './native/research.js';
 import { CHECKS, conditionsOf, coverageOf, unfinishedWork } from './coverage.js';
 import { rateLimitWait } from './rawSender.js';
 import fs from 'node:fs';
@@ -315,7 +316,8 @@ export function registerMoreActions(e: Engine) {
       if (p.endpoint !== undefined) lead.endpoint = p.endpoint ? normalizeEndpoint(p.endpoint) : null;
       if (p.claim !== undefined) {
         // A claim is about what ran. With nothing sent there is nothing to make a claim about.
-        if (p.claim && !(e.store.leadActivity().get(lead.id)?.requests)) throw new BlockedError('No request has been sent for this lead, so there is no evidence to describe yet. Send one with this leadId, or count requests already sent with leads_credit.');
+        const did = e.store.leadActivity().get(lead.id);
+        if (p.claim && !did?.requests && !did?.runs) throw new BlockedError('No request has been sent for this lead, so there is no evidence to describe yet. Send one with this leadId, or count requests already sent with leads_credit.');
         lead.claim = p.claim || null;
       }
       if (actor.kind === 'tester' && (moving || renaming)) lead.placedByTester = true;
@@ -329,9 +331,12 @@ export function registerMoreActions(e: Engine) {
     // Named `why`, not `reason`: every agent action already carries a `reason` of its own.
     schema: z.object({ id: z.number().int(), why: z.string().min(1).max(1000).describe('Why work on this lead is ending. Shown when the node is opened.') }),
     description: 'Stop working on a lead and record why. It stays in the graph, dimmed. Stopping never means the target is safe there: the answer lists under what conditions it was tested (method, user, status), and nothing outside them was.',
-    run: (e, p) => {
+    run: (e, p, actor) => {
       const lead = e.store.getLead(p.id);
       if (!lead) throw new Error(`No lead ${p.id}`);
+      const code = !!e.store.getArea(p.id);
+      if (code && actor.kind === 'agent') throw new BlockedError('This is an area of the code. End its round with research_end and `close`, so that what was tried is kept.');
+      if (code) closeArea(e, actor, p.id, p.why);
       lead.stopReason = p.why;
       e.store.saveLead(lead);
       e.changed('leads');
@@ -340,10 +345,12 @@ export function registerMoreActions(e: Engine) {
   });
   e.define({
     name: 'leads.reopen', tool: 'agent', effect: 'draft', schema: z.object({ id: z.number().int() }),
-    description: 'Reopen a stopped lead.',
+    description: 'Reopen a stopped lead. Why it was stopped is added to its note.',
     run: (e, p) => {
       const lead = e.store.getLead(p.id);
       if (!lead) throw new Error(`No lead ${p.id}`);
+      // An area of the code keeps its reasons in its rounds.
+      if (lead.stopReason && !e.store.getArea(p.id)) lead.note = `${lead.note}${lead.note ? '\n' : ''}Stopped before: ${lead.stopReason}`;
       lead.stopReason = null;
       e.store.saveLead(lead);
       e.changed('leads');

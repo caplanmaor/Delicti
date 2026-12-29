@@ -1,6 +1,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type { Engine } from './engine.js';
 import { graphOf } from './leads.js';
+import { areasOf } from './native/research.js';
 import { conditionsOf, unfinishedWork } from './coverage.js';
 
 /** A message in the chat-completions format. Only what trimming needs to know. */
@@ -92,12 +93,14 @@ export function memoryOf(e: Engine): string {
   section('Test users with a session', users, 10);
   section('Findings', e.store.listFindings().map((f) => `finding ${f.id} (${f.status}): ${f.title}`), 30);
   const line = (l: (typeof leads)[number], extra: string | null) => `lead ${l.id}${l.endpoint ? ` on ${l.endpoint}` : ''}: ${l.title}${extra ? `. ${extra}` : ''}`;
-  const real = leads.filter((l) => l.kind === 'lead');
+  const areas = areasOf(e), onCode = new Set(areas.map((a) => a.id));
+  const real = leads.filter((l) => l.kind === 'lead' && !onCode.has(l.id));
   const stopped = real.filter((l) => l.stopReason !== null);
   const open = real.filter((l) => l.stopReason === null);
   section('Leads not tested yet', open.filter((l) => !l.requests && !l.confirmed && !l.needsReview).map((l) => line(l, null)), 30);
   section('Leads tested or in progress', open.filter((l) => l.requests || l.confirmed || l.needsReview).map((l) => line(l, `${l.requests} requests${l.claim ? `. Evidence: ${l.claim}` : ''}`)), 40);
   section('Leads given up', stopped.map((l) => line(l, `Reason: ${l.stopReason}. Tested only: ${conditionsOf(e.store, l.id) || 'nothing sent'}`)), 30);
+  section('Areas of the code (research_show has the rounds)', areas.map((a) => `area ${a.id}, ${a.file}${a.fn ? `:${a.fn}` : ''}: ${a.title}. ${a.state}, ${a.rounds} rounds, ${a.ran.minutes} minutes fuzzed${a.open ? `. Round ${a.open.n} asks: ${a.open.question}` : ''}${a.learned ? `. Learned: ${a.learned}` : ''}`), 60);
   section('Endpoints nobody has looked at', endpoints.filter((x) => !x.leadIds.length && !x.requests).map((x) => x.path), 40);
   section('Checks still to make (leads_coverage has the full list)', unfinishedWork(e)?.short ?? [], 12);
   return clip(e.redactor.redactText(out.join('\n')) || 'Nothing recorded yet.', MAX_MEMORY);

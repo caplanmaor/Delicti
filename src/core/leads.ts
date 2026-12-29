@@ -8,6 +8,8 @@ export interface LeadView extends Lead {
   status: LeadStatus;
   /** Requests actually sent for this lead. */
   requests: number;
+  /** Fuzzing runs and replayed inputs, for a lead on code. */
+  runs: number;
   /** Other logged actions, such as drafted tabs. */
   actions: number;
   confirmed: number;
@@ -21,18 +23,18 @@ const ACTIVE_WINDOW_MS = 90_000;
 
 /**
  * A lead's status comes from what the log shows ran, never from what an agent says about it.
- * "tested" needs at least one request sent. A stopped lead with no requests was dropped, not disproved.
+ * "tested" needs at least one request sent, or one run of the code. A stopped lead with neither was dropped, not disproved.
  */
 export function viewLeads(store: Store, now = Date.now()): LeadView[] {
   const activity = store.leadActivity();
   return store.listLeads().map((l) => {
-    const a = activity.get(l.id) ?? { requests: 0, actions: 0, confirmed: 0, byHand: 0, needsReview: 0, lastTs: 0 };
+    const a = activity.get(l.id) ?? { requests: 0, runs: 0, actions: 0, confirmed: 0, byHand: 0, needsReview: 0, lastTs: 0 };
     let status: LeadStatus;
     if (a.confirmed) status = 'confirmed';
     else if (a.needsReview) status = 'needs_review';
-    else if (l.stopReason !== null) status = a.requests ? 'dead_end' : 'dropped';
+    else if (l.stopReason !== null) status = a.requests || a.runs ? 'dead_end' : 'dropped';
     else if (a.lastTs && now - a.lastTs < ACTIVE_WINDOW_MS) status = 'active';
-    else if (a.requests) status = 'tested';
+    else if (a.requests || a.runs) status = 'tested';
     else if (a.actions) status = 'prepared';
     else status = 'idea';
     return { ...l, status, ...a };

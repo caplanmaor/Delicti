@@ -52,6 +52,13 @@ export function countFiles(root: SourceRoot, cap = 20_000): number {
   return n;
 }
 
+/** The C and C++ files of a source, by path inside it. */
+export function codeFiles(root: SourceRoot, cap = 20_000): string[] {
+  const out: string[] = [];
+  for (const abs of walk(root, fs.realpathSync(root.path))) { if (/\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$/i.test(abs)) out.push(relOf(root, abs)); if (out.length >= cap) break; }
+  return out;
+}
+
 /** One directory level at a time, with file sizes, so a large tree can be explored without listing all of it. */
 export function tree(root: SourceRoot, dir: string, depth: number, max = 400): { entries: string[]; truncated: boolean } {
   const start = inside(root, dir);

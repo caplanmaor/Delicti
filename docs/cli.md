@@ -38,6 +38,30 @@ The build runs in a container, on a copy of your source without its secret files
 
 `fuzz` runs a test program on many changed inputs, starting from the examples you give it, with no network. It then replays what it found and counts crashes with the same cause once. Run it again to go on from where it stopped. Finding nothing is not proof that there is nothing: look at how many places in the code it reached.
 
+When it ends, it lists the functions it got only partly through, the lines it never reached and the functions that never ran.
+
+### Research
+
+Finding bugs in a library is a loop: read the code, fuzz one part of it, write down what you learned, then dig deeper or go somewhere else. Delicti keeps that history, so a dead end can be opened again and nothing is tried twice by accident.
+
+```sh
+delicti area "Length of a name record" --at src/tinymsg.c:read_name --reach "tinymsg_parse gets the raw message"
+delicti dig 1 "Is the length checked before the copy?"
+delicti fuzz parse --area 1 --seeds examples
+delicti end 1 --learned "Never got past the header" --untried "Valid checksums" --read src/tinymsg.c:8-14 --close
+delicti research
+```
+
+- `area` adds a place worth testing, and `branch <area>` adds one next to it that you noticed on the way.
+- `dig` starts a round: one question on one area. It works on a closed area too, and shows what earlier rounds learned and left untried.
+- `end` closes the round. Delicti adds what ran and how much of the function was reached, from its own records.
+- `research` shows every area, the source files nobody has looked at, and which areas are worth another look, such as one that was closed although fuzzing never reached it. `research 1` shows every round on area 1.
+- `looked` takes files off the list that need no research.
+
+You and an agent can use these on the same project. Agents should read `delicti guide code` first.
+
+### Crashes
+
 `replay` runs the input five times, each time in a new container with no network. A crash that is the same every time and inside the project's code becomes a finding that needs review. It is confirmed only when you say so, with `delicti approve crash <finding id>`, after checking that real outside input can reach the code and that the test program uses it correctly.
 
 Delicti keeps the last three builds of each project as Docker images, and its compilers as `delicti-native`. To remove them all: `docker image prune -a --filter label=dev.delicti=1`.

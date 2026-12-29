@@ -3,9 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { callTool, Engine, listTools, TESTER } from '../src/core/index.js';
+import { viewLeads } from '../src/core/leads.js';
+import { unfinishedWork } from '../src/core/coverage.js';
+import { memoryOf } from '../src/core/memory.js';
 import { recipeText } from '../src/core/native/recipe.js';
 import { judgeRuns, parseCrash } from '../src/core/native/crash.js';
-import { DEFAULT_NATIVE_LIMITS, DockerSandbox, fuzzArgs, parseStats, replayArgs, stage, type BuildJob, type FuzzResult, type RunResult, type Sandbox } from '../src/core/native/sandbox.js';
+import { DEFAULT_NATIVE_LIMITS, DockerSandbox, fuzzArgs, parseReached, parseStats, replayArgs, stage, type BuildJob, type FuzzResult, type RunResult, type Sandbox } from '../src/core/native/sandbox.js';
 
 const LIB = path.resolve('scripts/practice-lib');
 const recipe = JSON.parse(fs.readFileSync(path.join(LIB, 'recipe.json'), 'utf8'));
@@ -57,6 +60,10 @@ describe('the container', () => {
     expect(parseStats('#10: cov: 1 ft: 1 corp: 1 exec/s: 0 oom/timeout/crash: 0/0/0 time: 1s job: 1\n#765646: cov: 4 ft: 4 corp: 3 exec/s: 0 oom/timeout/crash: 0/0/37 time: 8s job: 38 dft_time: 0\n')).toEqual({ runs: 765646, reached: 4, inputs: 3, crashes: 37, seconds: 8, perSecond: 95706 });
     expect(parseStats('usage: x')).toBeNull();
   });
+  it('reads which functions ran, for the project only', () => {
+    const got = parseReached('COVERED_FUNC: hits: 2 edges: 1/1 LLVMFuzzerTestOneInput /delicti/p.c:2\n  UNCOVERED_PC: /src/src/t.c:9\nCOVERED_FUNC: hits: 2 edges: 1/3 ns::T::parse(int, char const*) /src/src/t.cc:23:4\n  UNCOVERED_PC: /src/src/t.cc:26:2\n  UNCOVERED_PC: /src/src/t.cc:24\n  UNCOVERED_PC: /src/src/t.cc:24\n  UNCOVERED_PC: /src/src/t.cc:0\n  UNCOVERED_PC: /src/src/other.h:7\nUNCOVERED_FUNC: hits: 0 edges: 0/5 idle /src/src/t.c:40\nCOVERED_FUNC: hits: 1 edges: 1/1 sneaky /src/../delicti/p.c:1\n');
+    expect(got).toEqual([{ fn: 'ns::T::parse(int, char const*)', file: '/src/src/t.cc', line: 23, covered: 1, total: 3, unreached: [24, 26] }, { fn: 'idle', file: '/src/src/t.c', line: 40, covered: 0, total: 5, unreached: [] }]);
+  });
   it('runs a crash with no network, no privileges and nothing to write to', () => {
     const args = replayArgs('img', 'n', { name: 'p', path: '/delicti/p; rm -rf /', args: ['{input}', '$(id)'] }, DEFAULT_NATIVE_LIMITS);
     const has = (...x: string[]) => expect(args.join('\0')).toContain(x.join('\0'));
@@ -84,7 +91,7 @@ describe('the container', () => {
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delicti-native-'));
 let e: Engine, n = 0;
-const call = (name: string, args: Record<string, unknown> = {}) => callTool(e, 'script', name, { ...(/builds|crashes|findings_report|findings_list/.test(name) ? {} : { reason: 'test' }), ...args }) as Promise<any>;
+const call = (name: string, args: Record<string, unknown> = {}) => callTool(e, 'script', name, { ...(/builds|crashes|findings_report|findings_list|research_(map|show|guide)/.test(name) ? {} : { reason: 'test' }), ...args }) as Promise<any>;
 const open = async (sandbox: Sandbox) => {
   e = new Engine(path.join(tmp, `${++n}.db`));
   e.services.sandbox = sandbox;
@@ -104,7 +111,7 @@ describe('building and replaying, with the container stood in for', () => {
   const out = (output: string, exitCode = 77): RunResult => ({ output, exitCode, ms: 1, timedOut: false });
   beforeEach(async () => {
     answers = []; jobs = []; hold = null; seeded = [];
-    found = { started: true, stats: { runs: 100, perSecond: 10, reached: 50, inputs: 2, crashes: 3, seconds: 10 }, log: '', crashes: [], corpus: [Buffer.from('kept')] };
+    found = { started: true, stats: { runs: 100, perSecond: 10, reached: 50, inputs: 2, crashes: 3, seconds: 10 }, log: '', crashes: [], corpus: [Buffer.from('kept')], reached: null };
     await open({
       build: async (j) => { jobs.push(j); await Promise.race([hold, new Promise((r) => j.signal.addEventListener('abort', r))]); return { ok: !j.signal.aborted, why: 'Built.', log: 'log', image: 'img', skipped: [], refused: [] }; },
       run: async () => answers.length > 1 ? answers.shift()! : answers[0],
@@ -192,10 +199,73 @@ describe('building and replaying, with the container stood in for', () => {
     expect((await build()).why).toMatch(/minutes/);
     expect((await call('native_setLimits', { totalMinutes: 999 })).status).not.toBe('ok');
   });
+  const reached = (covered: number, unreached: number[]) => [{ fn: 'read_name', file: '/src/src/tinymsg.c', line: 8, covered, total: 10, unreached }, { fn: 'read_note', file: '/src/src/tinymsg.c', line: 16, covered: 0, total: 8, unreached: [] }];
+  const fuzz = async (leadId?: number) => { const id = (await call('native_fuzz', { program: 'parse', minutes: 0.1, ...(leadId ? { leadId } : {}) })).result.fuzzId; return (await call('native_fuzzing', { id, waitSeconds: 5 })).result; };
+  const map = async () => (await call('research_map')).result;
+
+  it('keeps every round on an area, through a dead end and back', async () => {
+    await build();
+    expect(unfinishedWork(e)).toBeNull();
+    const id = (await call('research_add', { title: 'Name length', file: 'src\\tinymsg.c', function: 'read_name', reach: 'tinymsg_parse', priority: 'high' })).result.id;
+    expect((await map()).areas).toMatchObject([{ id, file: 'src/tinymsg.c', state: 'not started' }]);
+    expect(unfinishedWork(e)!.short).toEqual(['1 code area not started']);
+    expect((await call('research_end', { id, learned: 'x', untried: 'x' })).status).toBe('blocked');
+    await call('research_dig', { id, question: 'Is the length checked?' });
+    expect((await call('research_dig', { id, question: 'Another?' })).message).toContain('Is the length checked?');
+    found.reached = reached(3, [11, 12]);
+    const f = await fuzz(id);
+    expect(f.area).toMatchObject({ id, function: 'read_name', reached: { covered: 3, total: 10, unreached: [11, 12] } });
+    expect(f.functions).toMatchObject({ ran: 1, total: 2, never: ['read_note (src/tinymsg.c:16)'] });
+    expect((await call('research_end', { id, learned: 'Never got past the length check.', untried: 'Long names', read: ['src/nope.c'] })).status).toBe('error');
+    const end = await call('research_end', { id, learned: 'Never got past the length check.', untried: 'Long names', read: ['src/tinymsg.c:8-14'], close: true });
+    expect(end.result).toMatchObject({ state: 'closed', ran: { fuzzRuns: 1 } });
+    // What ran decides, not what was said: it was tested, and barely reached.
+    expect(viewLeads(e.store).find((l) => l.id === id)!.status).toBe('dead_end');
+    expect(end.result.again[0]).toContain('only 3 of 10 parts of read_name were reached. Not reached: lines 11, 12');
+    expect(unfinishedWork(e)).toBeNull();
+    expect((await call('leads_stop', { id, why: 'x' })).status).toBe('blocked');
+
+    const again = await call('research_dig', { id, question: 'With a long name?' });
+    expect(again.result).toMatchObject({ round: 2, before: [{ learned: 'Never got past the length check.', untried: 'Long names' }] });
+    found.reached = reached(9, [11]);
+    answers = [out(asan(IN_LIB))];
+    await fuzz(id);
+    await call('native_replay', { program: 'parse', text: 'x', leadId: id });
+    const v = (await call('research_show', { id })).result;
+    expect(v.rounds).toMatchObject([
+      { n: 1, closed: true, learned: 'Never got past the length check.', read: ['src/tinymsg.c:8-14'], fuzzing: [{ program: 'parse' }], crashes: [], replays: 0 },
+      { n: 2, ended: null, question: 'With a long name?', fuzzing: [{ program: 'parse' }], crashes: [{ verdict: 'reproduced', findingId: 1 }], replays: 1 }]);
+    expect(v.area).toMatchObject({ state: 'working', reached: { covered: 9 }, findings: [{ id: 1, status: 'needs_review' }] });
+    expect(memoryOf(e)).toContain('Round 2 asks: With a long name?');
+    expect((await call('findings_report')).result.markdown).toMatch(/Which code was researched[^]*\| Name length \| `src\/tinymsg.c:read_name` \| 2 \| .*9 of 10 parts \| Not finished, finding 1/);
+  });
+  it('branches, and opens a round by itself when something runs without one', async () => {
+    await build();
+    const a = (await call('research_add', { title: 'Name', file: 'src/tinymsg.c', function: 'read_name' })).result.id;
+    const b = (await call('research_add', { title: 'Note', function: 'read_note', fromId: a })).result;
+    expect(b).toMatchObject({ file: 'src/tinymsg.c', function: 'read_note' });
+    const same = (await call('research_add', { title: 'Name again', fromId: a })).result;
+    expect(same.samePlace).toEqual([a]);
+    found.reached = reached(5, [11]);
+    await fuzz(b.id);
+    expect((await map()).areas.find((x: any) => x.id === b.id)).toMatchObject({ parentId: a, state: 'working', open: { question: 'test' }, reached: { covered: 0 } });
+    expect((await call('research_add', { title: 'x', file: 'src/tinymsg.c', function: 'no_such' })).status).toBe('error');
+    expect((await call('research_add', { title: 'x', file: '../../package.json' })).status).toBe('error');
+    expect((await e.dispatch(TESTER, 'leads.stop', { id: b.id, why: 'Not reachable' })).status).toBe('ok');
+    expect((await call('research_show', { id: b.id })).result.rounds).toMatchObject([{ closed: true, learned: 'Not reachable' }]);
+  });
+  it('puts a crash found without an area on the map, and lists files nobody looked at', async () => {
+    await build();
+    expect((await map()).files.notLookedAt).toEqual([{ source: 'practice-lib', file: 'src/tinymsg.c' }]);
+    expect((await call('research_looked', { paths: ['src'], note: 'just a try' })).result).toEqual({ left: 0, total: 1 });
+    answers = [out(asan(IN_LIB))];
+    await call('native_replay', { program: 'parse', text: 'x' });
+    expect((await map()).areas).toMatchObject([{ file: 'src/tinymsg.c', fn: 'read_name', state: 'not started', findings: [{ id: 1 }] }]);
+  });
   it('offers its tools only when there is source to build', async () => {
     expect(listTools(e).some((t) => t.name === 'native_build')).toBe(true);
     await e.dispatch(TESTER, 'source.remove', { name: 'practice-lib' });
-    expect(listTools(e).some((t) => t.name.startsWith('native'))).toBe(false);
+    expect(listTools(e).some((t) => /^(native|research)/.test(t.name))).toBe(false);
   });
 });
 
@@ -218,6 +288,7 @@ describe.skipIf(!process.env.DELICTI_DOCKER)('for real, in Docker', () => {
     expect(f.why).toContain('1 different crash reproduced');
     expect(f.crashes.filter((c: any) => c.verdict === 'reproduced')).toMatchObject([{ type: 'heap-buffer-overflow', at: { fn: 'read_name' }, findingId: 1 }]);
     expect(f.stats.reached).toBeGreaterThan(10);
+    expect(e.store.reachedBy('practice-lib', id)[0].map((x) => x.fn).sort()).toEqual(['read_name', 'read_note', 'tinymsg_free', 'tinymsg_parse']);
     expect(e.store.lastCorpus('practice-lib', 'parse').length).toBeGreaterThan(1);
     console.log(f.stats, f.why);
   });

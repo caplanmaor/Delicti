@@ -1,6 +1,6 @@
 import type { Recipe } from './native/recipe.js';
 import type { Crash, Frame } from './native/crash.js';
-import type { FuzzStats } from './native/sandbox.js';
+import type { FuzzStats, Reached } from './native/sandbox.js';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import type {
@@ -55,8 +55,12 @@ CREATE TABLE IF NOT EXISTS secrets (placeholder TEXT PRIMARY KEY, value TEXT NOT
 `;
 
 export interface NativeBuild { id: number; ts: number; author: string; source: string; recipe: Recipe; status: 'running' | 'ok' | 'failed'; why: string; log: string; image: string | null; ended: number | null; leadId: number | null }
-export interface NativeFuzz { id: number; ts: number; author: string; source: string; buildId: number; program: string; minutes: number; status: 'running' | 'done' | 'failed'; why: string; stats: FuzzStats | null; log: string; crashIds: number[]; ended: number | null; leadId: number | null }
-export interface NativeCrash { id: number; ts: number; author: string; source: string; buildId: number; program: string; inputHash: string | null; inputLength: number; key: string; type: string; access: string | null; at: Frame | null; trace: string; verdict: string; why: string; runs: number; findingId: number | null; leadId: number | null; rejected: string | null }
+export interface NativeFuzz { id: number; ts: number; author: string; source: string; buildId: number; program: string; minutes: number; status: 'running' | 'done' | 'failed'; why: string; stats: FuzzStats | null; log: string; crashIds: number[]; ended: number | null; leadId: number | null; roundId: number | null }
+export interface NativeCrash { id: number; ts: number; author: string; source: string; buildId: number; program: string; inputHash: string | null; inputLength: number; key: string; type: string; access: string | null; at: Frame | null; trace: string; verdict: string; why: string; runs: number; findingId: number | null; leadId: number | null; rejected: string | null; roundId: number | null }
+/** A part of the code to research. It belongs to the lead with the same id, which holds its title, its place in the graph and whether it is closed. */
+export interface CodeArea { leadId: number; source: string; file: string; fn: string | null; reach: string; priority: 'high' | 'medium' | 'low' }
+/** One pass over an area: a question, and what came of it. */
+export interface Round { id: number; leadId: number; n: number; ts: number; author: string; question: string; read: string[]; learned: string | null; untried: string | null; ended: number | null; closed: boolean; replays: number }
 
 const FTS_BODY_LIMIT = 64 * 1024;
 
@@ -83,16 +87,20 @@ export class Store {
     this.db.exec(`CREATE TABLE IF NOT EXISTS callbacks (token TEXT PRIMARY KEY, ts INTEGER NOT NULL, note TEXT NOT NULL, author TEXT NOT NULL, lead_id INTEGER);
       CREATE TABLE IF NOT EXISTS callback_hits (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, token TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, remote TEXT NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL);`);
     // Columns added after the first release. Older project files gain them on open.
-    for (const [table, column] of [['requests', 'lead_id INTEGER'], ['action_log', 'lead_id INTEGER'], ['findings', 'lead_id INTEGER'], ['leads', 'endpoint TEXT'], ['leads', 'claim TEXT'], ['callbacks', 'serve TEXT'], ['callbacks', 'content_type TEXT']]) {
+    const gain = (columns: string[][]) => { for (const [table, column] of columns) {
       const have = (this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column.split(' ')[0]);
       if (!have) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
-    }
+    } };
+    gain([['requests', 'lead_id INTEGER'], ['action_log', 'lead_id INTEGER'], ['findings', 'lead_id INTEGER'], ['leads', 'endpoint TEXT'], ['leads', 'claim TEXT'], ['callbacks', 'serve TEXT'], ['callbacks', 'content_type TEXT']]);
     this.db.exec('CREATE INDEX IF NOT EXISTS requests_lead ON requests(lead_id)');
     this.db.exec(`CREATE TABLE IF NOT EXISTS native_builds (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, author TEXT NOT NULL, source TEXT NOT NULL, recipe TEXT NOT NULL, status TEXT NOT NULL, why TEXT NOT NULL DEFAULT '', log TEXT NOT NULL DEFAULT '', image TEXT, ended INTEGER, lead_id INTEGER);
       CREATE TABLE IF NOT EXISTS native_crashes (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, author TEXT NOT NULL, source TEXT NOT NULL, build_id INTEGER NOT NULL, program TEXT NOT NULL, input TEXT, input_length INTEGER NOT NULL, key TEXT NOT NULL, type TEXT NOT NULL, access TEXT, at TEXT, trace TEXT NOT NULL, verdict TEXT NOT NULL, why TEXT NOT NULL, runs INTEGER NOT NULL, finding_id INTEGER, lead_id INTEGER, rejected TEXT);
       CREATE TABLE IF NOT EXISTS native_fuzz (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, author TEXT NOT NULL, source TEXT NOT NULL, build_id INTEGER NOT NULL, program TEXT NOT NULL, minutes REAL NOT NULL, status TEXT NOT NULL, why TEXT NOT NULL DEFAULT '', stats TEXT, log TEXT NOT NULL DEFAULT '', crashes TEXT NOT NULL DEFAULT '[]', corpus TEXT, ended INTEGER, lead_id INTEGER);
+      CREATE TABLE IF NOT EXISTS code_areas (lead_id INTEGER PRIMARY KEY, source TEXT NOT NULL, file TEXT NOT NULL, fn TEXT, reach TEXT NOT NULL, priority TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS research_rounds (id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL, n INTEGER NOT NULL, ts INTEGER NOT NULL, author TEXT NOT NULL, question TEXT NOT NULL, read TEXT NOT NULL DEFAULT '[]', learned TEXT, untried TEXT, ended INTEGER, closed INTEGER NOT NULL DEFAULT 0, replays INTEGER NOT NULL DEFAULT 0);
       UPDATE native_fuzz SET status = 'failed', why = 'Delicti was closed while this was running.' WHERE status = 'running';
       UPDATE native_builds SET status = 'failed', why = 'Delicti was closed while this was running.' WHERE status = 'running';`);
+    gain([['native_fuzz', 'round_id INTEGER'], ['native_fuzz', 'reached TEXT'], ['native_crashes', 'round_id INTEGER']]);
     // Nothing runs across a restart: a Bulk Sender run the app was closed on is stopped, not running.
     this.db.exec("UPDATE bulk_attacks SET status = 'stopped' WHERE status = 'running'");
   }
@@ -266,26 +274,31 @@ export class Store {
   dropImage(id: number) { this.db.prepare('UPDATE native_builds SET image = NULL WHERE id = ?').run(id); }
   listBuilds(): NativeBuild[] { return (this.db.prepare('SELECT * FROM native_builds ORDER BY id DESC LIMIT 200').all() as any[]).map(this.buildRow); }
   getBuild(id: number): NativeBuild | null { const r = this.db.prepare('SELECT * FROM native_builds WHERE id = ?').get(id); return r ? this.buildRow(r) : null; }
-  private fuzzRow = (r: any): NativeFuzz => ({ id: r.id, ts: r.ts, author: r.author, source: r.source, buildId: r.build_id, program: r.program, minutes: r.minutes, status: r.status, why: r.why, stats: r.stats ? JSON.parse(r.stats) : null, log: r.log, crashIds: JSON.parse(r.crashes), ended: r.ended, leadId: r.lead_id });
-  addFuzz(f: { author: string; source: string; buildId: number; program: string; minutes: number; leadId: number | null }): number {
-    return Number(this.db.prepare("INSERT INTO native_fuzz(ts, author, source, build_id, program, minutes, status, lead_id) VALUES(?, ?, ?, ?, ?, ?, 'running', ?)").run(Date.now(), f.author, f.source, f.buildId, f.program, f.minutes, f.leadId).lastInsertRowid);
+  private fuzzRow = (r: any): NativeFuzz => ({ id: r.id, ts: r.ts, author: r.author, source: r.source, buildId: r.build_id, program: r.program, minutes: r.minutes, status: r.status, why: r.why, stats: r.stats ? JSON.parse(r.stats) : null, log: r.log, crashIds: JSON.parse(r.crashes), ended: r.ended, leadId: r.lead_id, roundId: r.round_id });
+  addFuzz(f: { author: string; source: string; buildId: number; program: string; minutes: number; leadId: number | null; roundId: number | null }): number {
+    return Number(this.db.prepare("INSERT INTO native_fuzz(ts, author, source, build_id, program, minutes, status, lead_id, round_id) VALUES(?, ?, ?, ?, ?, ?, 'running', ?, ?)").run(Date.now(), f.author, f.source, f.buildId, f.program, f.minutes, f.leadId, f.roundId).lastInsertRowid);
   }
   fuzzStats(id: number, stats: FuzzStats) { this.db.prepare('UPDATE native_fuzz SET stats = ? WHERE id = ?').run(JSON.stringify(stats), id); }
-  endFuzz(id: number, f: { status: 'done' | 'failed'; why: string; stats: FuzzStats | null; log: string; crashIds: number[]; corpus: Buffer[] }) {
+  endFuzz(id: number, f: { status: 'done' | 'failed'; why: string; stats: FuzzStats | null; log: string; crashIds: number[]; corpus: Buffer[]; reached?: Reached[] | null }) {
     const corpus = f.corpus.length ? this.putBody(Buffer.from(JSON.stringify(f.corpus.map((b) => b.toString('base64'))))) : null;
-    this.db.prepare('UPDATE native_fuzz SET status = ?, why = ?, stats = COALESCE(?, stats), log = ?, crashes = ?, corpus = ?, ended = ? WHERE id = ?').run(f.status, f.why, f.stats ? JSON.stringify(f.stats) : null, f.log, JSON.stringify(f.crashIds), corpus, Date.now(), id);
+    this.db.prepare('UPDATE native_fuzz SET status = ?, why = ?, stats = COALESCE(?, stats), log = ?, crashes = ?, corpus = ?, reached = ?, ended = ? WHERE id = ?').run(f.status, f.why, f.stats ? JSON.stringify(f.stats) : null, f.log, JSON.stringify(f.crashIds), corpus, f.reached?.length ? this.putBody(Buffer.from(JSON.stringify(f.reached))) : null, Date.now(), id);
   }
-  listFuzz(): NativeFuzz[] { return (this.db.prepare('SELECT * FROM native_fuzz ORDER BY id DESC LIMIT 200').all() as any[]).map(this.fuzzRow); }
+  listFuzz(limit = 200): NativeFuzz[] { return (this.db.prepare('SELECT * FROM native_fuzz ORDER BY id DESC LIMIT ?').all(limit) as any[]).map(this.fuzzRow); }
+  /** Which functions each of the latest runs on a source reached. One id: only that run. */
+  reachedBy(source: string, id?: number): Reached[][] {
+    const rows = this.db.prepare(`SELECT reached FROM native_fuzz WHERE source = ? AND reached IS NOT NULL${id ? ' AND id = ?' : ''} ORDER BY id DESC LIMIT 60`).all(...(id ? [source, id] : [source])) as { reached: string }[];
+    return [...new Set(rows.map((r) => r.reached))].map((h) => JSON.parse(this.getBody(h).toString('utf8')));
+  }
   getFuzz(id: number): NativeFuzz | null { const r = this.db.prepare('SELECT * FROM native_fuzz WHERE id = ?').get(id); return r ? this.fuzzRow(r) : null; }
   /** The inputs the last run on this program ended with, so that the next one goes on from there. */
   lastCorpus(source: string, program: string): Buffer[] {
     const r = this.db.prepare('SELECT corpus FROM native_fuzz WHERE source = ? AND program = ? AND corpus IS NOT NULL ORDER BY id DESC LIMIT 1').get(source, program) as { corpus: string } | undefined;
     return r ? (JSON.parse(this.getBody(r.corpus).toString('utf8')) as string[]).map((x) => Buffer.from(x, 'base64')) : [];
   }
-  private crashRow = (r: any): NativeCrash => ({ id: r.id, ts: r.ts, author: r.author, source: r.source, buildId: r.build_id, program: r.program, inputHash: r.input, inputLength: r.input_length, key: r.key, type: r.type, access: r.access, at: r.at ? JSON.parse(r.at) : null, trace: r.trace, verdict: r.verdict, why: r.why, runs: r.runs, findingId: r.finding_id, leadId: r.lead_id, rejected: r.rejected });
-  addCrash(c: { author: string; source: string; buildId: number; program: string; input: Buffer; crash: Crash; verdict: string; why: string; runs: number; leadId: number | null }): number {
-    return Number(this.db.prepare('INSERT INTO native_crashes(ts, author, source, build_id, program, input, input_length, key, type, access, at, trace, verdict, why, runs, lead_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(Date.now(), c.author, c.source, c.buildId, c.program, this.putBody(c.input), c.input.length, c.crash.key, c.crash.type, c.crash.access, c.crash.at ? JSON.stringify(c.crash.at) : null, c.crash.trace, c.verdict, c.why, c.runs, c.leadId).lastInsertRowid);
+  private crashRow = (r: any): NativeCrash => ({ id: r.id, ts: r.ts, author: r.author, source: r.source, buildId: r.build_id, program: r.program, inputHash: r.input, inputLength: r.input_length, key: r.key, type: r.type, access: r.access, at: r.at ? JSON.parse(r.at) : null, trace: r.trace, verdict: r.verdict, why: r.why, runs: r.runs, findingId: r.finding_id, leadId: r.lead_id, rejected: r.rejected, roundId: r.round_id });
+  addCrash(c: { author: string; source: string; buildId: number; program: string; input: Buffer; crash: Crash; verdict: string; why: string; runs: number; leadId: number | null; roundId: number | null }): number {
+    return Number(this.db.prepare('INSERT INTO native_crashes(ts, author, source, build_id, program, input, input_length, key, type, access, at, trace, verdict, why, runs, lead_id, round_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(Date.now(), c.author, c.source, c.buildId, c.program, this.putBody(c.input), c.input.length, c.crash.key, c.crash.type, c.crash.access, c.crash.at ? JSON.stringify(c.crash.at) : null, c.crash.trace, c.verdict, c.why, c.runs, c.leadId, c.roundId).lastInsertRowid);
   }
   listCrashes(): NativeCrash[] { return (this.db.prepare('SELECT * FROM native_crashes ORDER BY id DESC LIMIT 500').all() as any[]).map(this.crashRow); }
   getCrash(id: number): NativeCrash | null { const r = this.db.prepare('SELECT * FROM native_crashes WHERE id = ?').get(id); return r ? this.crashRow(r) : null; }
@@ -427,17 +440,38 @@ export class Store {
   htmlPages(): { id: number; source: string; host: string; port: number; path: string; body: string }[] {
     return this.db.prepare("SELECT id, source, host, port, path, resp_body AS body FROM requests WHERE status = 200 AND mime LIKE 'text/html%' AND resp_body IS NOT NULL AND method = 'GET'").all() as any[];
   }
-  deleteLead(id: number) { this.db.prepare('DELETE FROM leads WHERE id = ?').run(id); }
+  deleteLead(id: number) { for (const [t, c] of [['leads', 'id'], ['code_areas', 'lead_id'], ['research_rounds', 'lead_id']]) this.db.prepare(`DELETE FROM ${t} WHERE ${c} = ?`).run(id); }
+
+  // --- low-level research: areas of the code and the rounds of work on each
+  private areaRow = (r: any): CodeArea => ({ leadId: r.lead_id, source: r.source, file: r.file, fn: r.fn, reach: r.reach, priority: r.priority });
+  addArea(a: CodeArea) { this.db.prepare('INSERT INTO code_areas(lead_id, source, file, fn, reach, priority) VALUES(?, ?, ?, ?, ?, ?)').run(a.leadId, a.source, a.file, a.fn, a.reach, a.priority); }
+  getArea(leadId: number): CodeArea | null { const r = this.db.prepare('SELECT * FROM code_areas WHERE lead_id = ?').get(leadId); return r ? this.areaRow(r) : null; }
+  listAreas(): CodeArea[] { return (this.db.prepare('SELECT * FROM code_areas ORDER BY lead_id').all() as any[]).map(this.areaRow); }
+  private roundRow = (r: any): Round => ({ id: r.id, leadId: r.lead_id, n: r.n, ts: r.ts, author: r.author, question: r.question, read: JSON.parse(r.read), learned: r.learned, untried: r.untried, ended: r.ended, closed: !!r.closed, replays: r.replays });
+  addRound(r: { leadId: number; author: string; question: string }): Round {
+    const n = (this.db.prepare('SELECT count(*) AS n FROM research_rounds WHERE lead_id = ?').get(r.leadId) as { n: number }).n + 1;
+    this.db.prepare('INSERT INTO research_rounds(lead_id, n, ts, author, question) VALUES(?, ?, ?, ?, ?)').run(r.leadId, n, Date.now(), r.author, r.question);
+    return this.openRound(r.leadId)!;
+  }
+  openRound(leadId: number): Round | null { const r = this.db.prepare('SELECT * FROM research_rounds WHERE lead_id = ? AND ended IS NULL').get(leadId); return r ? this.roundRow(r) : null; }
+  listRounds(leadId?: number): Round[] { return (this.db.prepare(`SELECT * FROM research_rounds${leadId ? ' WHERE lead_id = ?' : ''} ORDER BY id`).all(...(leadId ? [leadId] : [])) as any[]).map(this.roundRow); }
+  endRound(id: number, r: { read: string[]; learned: string; untried: string; closed: boolean }) {
+    this.db.prepare('UPDATE research_rounds SET read = ?, learned = ?, untried = ?, closed = ?, ended = ? WHERE id = ?').run(JSON.stringify(r.read), r.learned, r.untried, r.closed ? 1 : 0, Date.now(), id);
+  }
+  countReplay(roundId: number) { this.db.prepare('UPDATE research_rounds SET replays = replays + 1 WHERE id = ?').run(roundId); }
+
   /** What actually ran for each lead: requests sent, the time of the latest one, and findings by status. */
-  leadActivity(): Map<number, { requests: number; lastTs: number; confirmed: number; byHand: number; needsReview: number; actions: number }> {
-    const out = new Map<number, { requests: number; lastTs: number; confirmed: number; byHand: number; needsReview: number; actions: number }>();
-    const at = (id: number) => { if (!out.has(id)) out.set(id, { requests: 0, lastTs: 0, confirmed: 0, byHand: 0, needsReview: 0, actions: 0 }); return out.get(id)!; };
+  leadActivity(): Map<number, { requests: number; runs: number; lastTs: number; confirmed: number; byHand: number; needsReview: number; actions: number }> {
+    const out = new Map<number, { requests: number; runs: number; lastTs: number; confirmed: number; byHand: number; needsReview: number; actions: number }>();
+    const at = (id: number) => { if (!out.has(id)) out.set(id, { requests: 0, runs: 0, lastTs: 0, confirmed: 0, byHand: 0, needsReview: 0, actions: 0 }); return out.get(id)!; };
     for (const r of this.db.prepare('SELECT lead_id AS id, count(*) AS n, max(ts) AS last FROM requests WHERE lead_id IS NOT NULL GROUP BY lead_id').all() as any[]) {
       const a = at(r.id); a.requests = r.n; a.lastTs = r.last;
     }
     for (const r of this.db.prepare("SELECT lead_id AS id, count(*) AS n, max(ts) AS last FROM action_log WHERE lead_id IS NOT NULL AND outcome = 'ok' GROUP BY lead_id").all() as any[]) {
       const a = at(r.id); a.actions = r.n; a.lastTs = Math.max(a.lastTs, r.last);
     }
+    // Fuzzing that worked and inputs that were replayed test a lead on code, as requests do on a running target.
+    for (const r of this.db.prepare("SELECT lead_id AS id, count(*) AS n FROM native_fuzz WHERE lead_id IS NOT NULL AND status = 'done' GROUP BY lead_id UNION ALL SELECT lead_id, count(*) FROM action_log WHERE lead_id IS NOT NULL AND action = 'native.replay' AND outcome = 'ok' GROUP BY lead_id").all() as any[]) at(r.id).runs += r.n;
     for (const r of this.db.prepare("SELECT lead_id AS id, status, kind = 'by-hand' AS hand, count(*) AS n FROM findings WHERE lead_id IS NOT NULL GROUP BY lead_id, status, 3").all() as any[]) {
       const a = at(r.id);
       if (r.status !== 'confirmed') a.needsReview += r.n;

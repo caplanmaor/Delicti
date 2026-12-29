@@ -237,3 +237,23 @@ describe('run, for CI', () => {
     await expect(run(fresh(), opts({ target: 'https://example.com' }), () => {})).rejects.toThrow(/DELICTI_APPROVAL/);
   });
 });
+
+describe('researching code from the terminal', () => {
+  it('keeps areas, rounds and dead ends, and picks them up after a restart', async () => {
+    const home = fresh(), lib = path.resolve('scripts/practice-lib');
+    const ok = async (...a: string[]) => { const r = await cli(home, a); expect([a[0], r.code, r.out]).toEqual([a[0], 0, r.out]); return r.out; };
+    expect(await ok('start', '--source', lib)).toContain('guide code');
+    expect(await ok('guide', 'code')).toContain('research_end');
+    expect(await ok('area', 'Names', '--at', 'src/tinymsg.c:read_name', '--priority', 'high')).toContain('Area 1');
+    await ok('dig', '1', 'Is the length checked?');
+    expect((await cli(home, ['end', '1', '--learned', 'x'])).code).toBe(2);
+    expect(await ok('end', '1', '--learned', 'It is not', '--untried', 'Nothing ran', '--read', 'src/tinymsg.c:8-14', '--close')).toContain('it was read, but nothing was run');
+    expect(await ok('branch', '1', 'Notes', '--at', 'src/tinymsg.c:read_note')).toContain('Area 2');
+    await ok('stop');
+    expect(await ok('start', '--source', lib)).toContain('1 code area not started');
+    expect(await ok('dig', '1', 'Once more')).toMatch(/Round 2[^]*learned: It is not\n +not tried: Nothing ran/);
+    expect(await ok('research')).toMatch(/#1 {2}Names {2}\[working, high priority\][^]*round 2: Once more[^]*\n {2}#2 {2}Notes/);
+    expect(await ok('research', '1')).toMatch(/Round 1, closed the area[^]*Read: src\/tinymsg.c:8-14[^]*Round 2, open/);
+    await ok('stop');
+  }, 60_000);
+});

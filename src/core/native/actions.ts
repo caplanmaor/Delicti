@@ -7,8 +7,9 @@ import { inside, SECRET_FILE, type SourceRoot } from '../source.js';
 import type { NativeBuild } from '../store.js';
 import { actorLabel, BlockedError, type Actor } from '../types.js';
 import { judgeRuns, parseCrash, type Crash } from './crash.js';
-import { CFLAGS, DEFAULT_NATIVE_LIMITS, PACKAGE_HOSTS, type NativeLimits } from './sandbox.js';
+import { CFLAGS, DEFAULT_NATIVE_LIMITS, PACKAGE_HOSTS, type NativeLimits, type Reached } from './sandbox.js';
 import type { Program, Recipe } from './recipe.js';
+import { areasOf, registerResearch, roundFor } from './research.js';
 
 const MAX_INPUT = 5_000_000;
 const KEEP_IMAGES = 3;
@@ -22,8 +23,19 @@ const program = z.object({
   args: z.array(z.string().max(300)).max(20).default(['{input}']).describe('{input} becomes the path of the input file.'),
 });
 
+/** What a run reached, short enough to read: the functions it got only partly through, most left first, and those it never entered. */
+function reachedList(all: Reached[]) {
+  const place = (f: Reached) => `${f.fn} (${f.file.replace(/^\/src\//, '')}:${f.line})`, never = all.filter((f) => !f.covered);
+  return {
+    ran: all.length - never.length, total: all.length,
+    partly: all.filter((f) => f.covered && f.covered < f.total).sort((a, b) => (b.total - b.covered) - (a.total - a.covered)).slice(0, 25).map((f) => ({ function: place(f), reached: `${f.covered} of ${f.total}`, linesNotReached: f.unreached.slice(0, 25) })),
+    never: never.sort((a, b) => b.total - a.total).slice(0, 40).map(place),
+  };
+}
+
 /** Testing C and C++ code: building it in a container and replaying inputs that crash it. Needs a source folder, not a web target. */
 export function registerNative(e: Engine) {
+  registerResearch(e);
   const sources = () => e.store.kvGet<SourceRoot[]>('sources', []);
   const sourceOf = (n?: string) => {
     const all = sources(), s = n ? all.find((x) => x.name === n) : all.length === 1 ? all[0] : undefined;
@@ -104,13 +116,13 @@ export function registerNative(e: Engine) {
     return runs;
   };
   /** Judges the runs of one input and writes down what they show. The only place a crash becomes a finding. */
-  const record = (en: Engine, { actor, build, program, input, runs, leadId }: { actor: Actor; build: NativeBuild; program: string; input: Buffer; runs: Run[]; leadId: number | null }) => {
+  const record = (en: Engine, { actor, build, program, input, runs, leadId, roundId }: { actor: Actor; build: NativeBuild; program: string; input: Buffer; runs: Run[]; leadId: number | null; roundId: number | null }) => {
     const store = en.store;
     const v = judgeRuns(runs.map((r) => r.crash));
     const out = runs[0].output.trimEnd();
     if (!v.crash) return { verdict: v.verdict, why: v.why, exitCode: runs[0].exitCode, output: out.slice(-3000), crashId: null, findingId: null, type: null, at: null };
     const same = store.listCrashes().find((c) => c.key === v.crash!.key && c.source === build.source && c.verdict === 'reproduced');
-    const crashId = store.addCrash({ author: actorLabel(actor), source: build.source, buildId: build.id, program, input, crash: v.crash, verdict: v.verdict, why: v.why, runs: runs.length, leadId });
+    const crashId = store.addCrash({ author: actorLabel(actor), source: build.source, buildId: build.id, program, input, crash: v.crash, verdict: v.verdict, why: v.why, runs: runs.length, leadId, roundId });
     let findingId: number | null = same?.findingId ?? null, note = v.why;
     if (v.verdict === 'reproduced' && same?.rejected) note += ` The tester already looked at this one (crash ${same.id}) and rejected it: ${same.rejected}`;
     else if (v.verdict === 'reproduced' && findingId) note += ` It is the same problem as finding ${findingId}.`;
@@ -123,6 +135,8 @@ export function registerNative(e: Engine) {
         evidence: { crashId, trace: v.crash.trace, program, buildId: build.id },
       });
       en.placeFinding(findingId, [], leadId, actor);
+      // One found without an area still gets its place in the code, so it can be dug into.
+      if (!leadId) { const id = store.getFinding(findingId)?.leadId; if (id) store.addArea({ leadId: id, source: build.source, file: at.file!.replace(/^\/src\//, ''), fn: at.fn.replace(/\(.*$/, ''), reach: '', priority: 'high' }); }
     }
     if (findingId) store.setCrashFinding(crashId, findingId);
     en.changed('findings', 'access', 'leads');
@@ -139,14 +153,14 @@ export function registerNative(e: Engine) {
     }),
     asIs: ['text', 'base64'],
     description: 'Run a test program on one input, several times, each in a new container with no network. A crash that is the same every time and inside the project\'s own code becomes a finding that waits for the tester\'s review: say on it, with findings.setOpinion, how outside input reaches this code. A crash in your test program, one that comes and goes, or one from running out of memory or time does not.',
-    run: async (en, p, actor, _reason, ctx) => {
+    run: async (en, p, actor, reason, ctx) => {
       if ([p.text, p.base64, p.file].filter((x) => x !== undefined).length !== 1) throw new Error('Give the input one way: text, base64 or file.');
       const { build, image, prog } = programOf(en, p);
       const input = p.file !== undefined ? readInput(sourceOf(p.source ?? build.source), p.file) : p.base64 !== undefined ? Buffer.from(p.base64, 'base64') : Buffer.from(p.text!, 'utf8');
       return en.compute(`replay of ${p.program}`, (p.runs * en.nativeLimits.replaySeconds) / 60, async (signal, limits) => {
         if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
         const runs = await repeat(image, prog, input, p.runs, limits, signal);
-        return () => { const result = record(en, { actor, build, program: p.program, input, runs, leadId: ctx.leadId }); return { result, detail: result.crashId ? `crash ${result.crashId}` : undefined }; };
+        return () => { const roundId = roundFor(en, actor, ctx.leadId, reason); if (roundId) en.store.countReplay(roundId); const result = record(en, { actor, build, program: p.program, input, runs, leadId: ctx.leadId, roundId }); return { result, detail: result.crashId ? `crash ${result.crashId}` : undefined }; };
       }).then((done) => done());
     },
   });
@@ -158,14 +172,15 @@ export function registerNative(e: Engine) {
       minutes: z.number().min(0.1).max(60).default(5),
       seeds: z.array(z.string().max(400)).max(50).default([]).describe('Files or folders in the source to start from, such as tests/data. Real examples of the format help more than time does.'),
     }),
-    description: 'Look for inputs that crash a test program, by running it on many changed inputs in a container with no network. Every crash found is replayed in clean containers, as native.replay does, and crashes with the same cause are counted once. A later run on the same program goes on from the inputs this one found. Returns an id at once: follow it with native.fuzzing. If the number of places reached stops growing early, the test program or the starting inputs do not get past a check in the code: read it, and improve them.',
-    run: (en, p, actor, _reason, ctx) => {
+    description: 'Look for inputs that crash a test program, by running it on many changed inputs in a container with no network. Every crash found is replayed in clean containers, as native.replay does, and crashes with the same cause are counted once. A later run on the same program goes on from the inputs this one found. Returns an id at once: follow it with native.fuzzing. It also measures which lines of the project never ran. If the number of places reached stops growing early, the test program or the starting inputs do not get past a check in the code: read it, and improve them.',
+    run: (en, p, actor, reason, ctx) => {
       if (en.computing) throw new BlockedError(`${en.computing} is still running. Wait for it to end.`);
       const { build, image, prog } = programOf(en, p);
       const store = en.store, seconds = Math.round(p.minutes * 60);
       const seeds = p.seeds.flatMap((x) => readSeeds(sourceOf(p.source ?? build.source), x));
       seeds.push(...store.lastCorpus(build.source, p.program));
-      const id = store.addFuzz({ author: actorLabel(actor), source: build.source, buildId: build.id, program: p.program, minutes: p.minutes, leadId: ctx.leadId });
+      const roundId = roundFor(en, actor, ctx.leadId, reason);
+      const id = store.addFuzz({ author: actorLabel(actor), source: build.source, buildId: build.id, program: p.program, minutes: p.minutes, leadId: ctx.leadId, roundId });
       const work = en.compute(`fuzzing ${p.program}`, p.minutes + TRIAGE_MINUTES, async (signal, limits) => {
         if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
         const r = await sandbox().fuzz(image, prog, seeds, seconds, limits, signal, (s) => { if (!signal.aborted) { store.fuzzStats(id, s); en.changed('native'); } });
@@ -177,11 +192,12 @@ export function registerNative(e: Engine) {
         const judged: { input: Buffer; runs: Run[] }[] = [];
         for (const input of groups.values()) if (Date.now() < until) judged.push({ input, runs: await repeat(image, prog, input, 5, limits, signal) });
         return () => {
-          const results = judged.map((j) => record(en, { actor, build, program: p.program, ...j, leadId: ctx.leadId }));
+          const results = judged.map((j) => record(en, { actor, build, program: p.program, ...j, leadId: ctx.leadId, roundId }));
           const good = results.filter((x) => x.verdict === 'reproduced').length, left = r.crashes.length - looked.length + groups.size - judged.length;
           const why = [!r.crashes.length ? 'It found no crash. That is not proof that there is none.' : `${r.crashes.length} crashing input${r.crashes.length === 1 ? '' : 's'}, ${good} different crash${good === 1 ? '' : 'es'} reproduced in the project.`,
             left > 0 ? `${left} ${left === 1 ? 'was' : 'were'} not looked at.` : '', r.stats.reached < 10 ? 'It reached very little code, so this says next to nothing. Check the test program and give it starting inputs.' : ''].filter(Boolean).join(' ');
-          store.endFuzz(id, { status: 'done', why, stats: r.stats, log: r.log, crashIds: results.flatMap((x) => (x.crashId ? [x.crashId] : [])), corpus: r.corpus });
+          store.endFuzz(id, { status: 'done', why, stats: r.stats, log: r.log, crashIds: results.flatMap((x) => (x.crashId ? [x.crashId] : [])), corpus: r.corpus, reached: r.reached });
+          en.changed('leads');
         };
       });
       void work.then((done) => done()).catch((err) => {
@@ -194,15 +210,16 @@ export function registerNative(e: Engine) {
   e.define({
     name: 'native.fuzzing', tool: 'native', effect: 'read', hidden: noSource,
     schema: z.object({ id: z.number().int().optional(), waitSeconds: z.number().int().min(0).max(120).default(0).describe('Wait this long for a running one to end.'), logLines: z.number().int().min(0).max(2000).default(0) }),
-    description: 'Fuzzing runs, newest first: inputs tried, how fast, places in the code reached, and crashes. With an id: one run, with the crashes that were replayed.',
+    description: 'Fuzzing runs, newest first: inputs tried, how fast, places in the code reached, and crashes. With an id: one run, with the crashes that were replayed and, once it ended, which functions of the project ran in part and which never ran. `area` is the part of the code it was for.',
     run: async (en, p) => {
       if (!p.id) return { result: en.store.listFuzz().map(({ log: _l, ...f }) => f) };
       const until = Date.now() + p.waitSeconds * 1000;
       let f = en.store.getFuzz(p.id);
       while (f?.status === 'running' && Date.now() < until) { await new Promise((r) => setTimeout(r, 300)); f = en.store.getFuzz(p.id); }
       if (!f) throw new Error(`No fuzzing run ${p.id}`);
+      const ran = f.status === 'done' ? (en.store.reachedBy(f.source, f.id)[0] ?? []) : [], area = f.leadId && f.status === 'done' ? areasOf(en).find((a) => a.id === f!.leadId) : undefined;
       const { log, ...rest } = f, lines = p.logLines || (f.status === 'failed' ? 40 : 0);
-      return { result: { ...rest, crashes: f.crashIds.map((id) => en.store.getCrash(id)!).map((c) => ({ id: c.id, type: c.type, access: c.access, at: c.at, verdict: c.verdict, why: c.why, findingId: c.findingId })), ...(lines ? { log: log.trimEnd().split('\n').slice(-lines).join('\n') } : {}) } };
+      return { result: { ...rest, crashes: f.crashIds.map((id) => en.store.getCrash(id)!).map((c) => ({ id: c.id, type: c.type, access: c.access, at: c.at, verdict: c.verdict, why: c.why, findingId: c.findingId })), ...(ran.length ? { functions: reachedList(ran) } : {}), ...(area ? { area: { id: area.id, title: area.title, function: area.fn, file: area.file, reached: area.reached } } : {}), ...(lines ? { log: log.trimEnd().split('\n').slice(-lines).join('\n') } : {}) } };
     },
   });
 

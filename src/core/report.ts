@@ -6,6 +6,7 @@ import { buildReplay, isAuthHeader } from './accessTester.js';
 import { signInUser } from './actions3.js';
 import { CHECKS, coverageOf, unfinishedWork, type Check } from './coverage.js';
 import { CFLAGS } from './native/sandbox.js';
+import { areasOf, filesOf, lines } from './native/research.js';
 import { readable } from './zip.js';
 import { assembledReply, isStream, leakIn, loose, replyText } from './aiPack.js';
 
@@ -69,6 +70,20 @@ function coveredOf(e: Engine): string[] {
   return out;
 }
 
+/** Which parts of the code were researched, how far each got, and what nobody looked at. */
+function researchedOf(e: Engine): string[] {
+  const areas = areasOf(e);
+  if (!areas.length) return [];
+  const files = filesOf(e), clean = (s: string) => e.redactor.redactText(s).replace(/[|\r\n]+/g, ' ').replace(/`/g, '');
+  const state = (a: (typeof areas)[number]) => ({ 'not started': '**Not started**', working: 'Not finished', fuzzing: 'Not finished', open: 'Not finished', closed: a.ran.fuzzRuns || a.ran.replays ? 'Set aside' : 'Set aside after reading only' })[a.state];
+  const ran = (a: (typeof areas)[number]) => [a.ran.fuzzRuns ? `${a.ran.minutes} minutes of fuzzing` : '', a.ran.replays ? `${a.ran.replays} input${a.ran.replays === 1 ? '' : 's'} replayed` : ''].filter(Boolean).join(', ') || 'Nothing';
+  return ['## Which code was researched', '', 'What ran and what was reached is measured. No crash does not mean the code is safe, least of all where it was not reached.', '',
+    '| Area | Where | Rounds | What ran | Reached | State |', '|---|---|---|---|---|---|',
+    ...areas.map((a) => `| ${clean(a.title)} | \`${clean(a.file + (a.fn ? `:${a.fn}` : ''))}\` | ${a.rounds} | ${ran(a)} | ${a.reached ? `${a.reached.covered} of ${a.reached.total} parts` : 'Not measured'} | ${state(a)}${a.findings.length ? `, finding ${a.findings.map((f) => f.id).join(', ')}` : ''} |`), '',
+    ...areas.filter((a) => a.untried && !/^(nothing|none)\.?$/i.test(a.untried)).map((a) => `- **${clean(a.title)}**, not tried: ${clean(a.untried!)}${a.reached?.unreached.length ? ` Not reached: ${lines(a.reached.unreached)}.` : ''}`),
+    '', files.left.length ? `${files.left.length} of ${files.total} source files were not looked at: ${files.left.slice(0, 40).map((f) => `\`${f.file.replace(/`/g, '')}\``).join(', ')}${files.left.length > 40 ? ` and ${files.left.length - 40} more` : ''}.` : `Every source file (${files.total}) was looked at, or set aside with a reason.`, ''];
+}
+
 /** What was seen but not proved. Left out, a report would hide it; mixed in, it would pass for proof. */
 function unprovenOf(e: Engine): { count: number; lines: string[] } {
   const findings = e.store.listFindings();
@@ -106,7 +121,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
   const day = new Date().toISOString().slice(0, 10);
   const unproven = ids ? { count: 0, lines: [] } : unprovenOf(e);
   const out: string[] = [`# Security test report${e.project ? `: ${e.project.name}` : ''}`, '', `Date: ${day}  `, `In scope: ${scope}  `, `Findings: ${all.length}${ids ? '' : ' confirmed'}${unproven.count ? `, ${unproven.count} not confirmed` : ''}`, ''];
-  if (!all.length) return [...out, 'No confirmed findings.', '', ...unproven.lines, ...(ids ? [] : coveredOf(e))].join('\n');
+  if (!all.length) return [...out, 'No confirmed findings.', '', ...unproven.lines, ...(ids ? [] : [...coveredOf(e), ...researchedOf(e)])].join('\n');
   out.push('| # | Severity | Finding | How it was confirmed |', '|---|---|---|---|');
   for (const f of all) out.push(`| ${f.id} | ${cap(severityOf(f))} | ${f.title.replace(/\|/g, '\\|')} | ${f.status !== 'confirmed' ? 'Not confirmed' : f.kind === 'by-hand' || f.kind === 'crash' ? 'By the tester' : 'By a fixed proof rule'} |`);
   out.push('');
@@ -128,7 +143,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
     if (last) out.push(`Retested ${new Date(last.ts).toISOString().slice(0, 16).replace('T', ' ')} UTC: ${last.result}. ${last.why}`, '');
   }
   out.push(...unproven.lines);
-  if (!ids) out.push(...coveredOf(e));
+  if (!ids) out.push(...coveredOf(e), ...researchedOf(e));
   out.push('---', 'Sessions and other secrets are left out of the commands above. Made with Delicti.', '');
   return out.join('\n');
 }
