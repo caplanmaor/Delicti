@@ -1,6 +1,8 @@
 // The delicti command. An agent or a person uses it to test an app from a terminal, without the desktop app.
 import { severityOf } from '../core/severity.js';
+import { isUtf8 } from 'node:buffer';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -31,7 +33,8 @@ Start and stop
 Test
   send <method> <address or path>   send one request
       --as <user>        with a test user's session                    -H 'Name: value' (repeat)
-      --json <text>, --data <text>  the body. Use - to read it from standard input or @file to read a file
+      --json <text>, --data <text>  the body. Use - to read it from standard input or @file to read a file, also a binary one
+      --form name=value, --form name=@file   an upload, as a browser sends it (repeat)
       --lead <id>, --reason <text>
       --full             every header, and a long body whole
   user <name> --from <request id> --marker <text>   make a test user from the request that signed them in.
@@ -51,7 +54,9 @@ C and C++ code (needs Docker)
       --out <folder>     also write a recipe and a test program to start from
   build <recipe.json>    build the source in a sealed container. The first time, a person allows it
   replay <program> <input file>     run one input in clean containers and see whether it crashes every time
-  fuzz <program>         look for inputs that crash it      --minutes 5  --seeds <file or folder in the source>
+  measure <program> <ordinary input> <other inputs>   how long each takes and how much memory it needs. A small input
+                         that uses up either is recorded
+  fuzz <program>         look for inputs that crash it      --minutes 5  --seeds <file or folder, in the source or your own>
   research               the areas of the code picked for research, what was tried on each, and what is left
   research <area>        every round on one area
   area "<title>" --at src/parser.c:parse   add one    --reach <how input gets there>  --priority high|medium|low
@@ -200,14 +205,17 @@ function shortHead(response: string): string {
   return `${kept.join('\n')}${n ? `\n(${n} more header${n === 1 ? '' : 's'}: --full)` : ''}\n\n${response.slice(end + 4)}`;
 }
 
+const KINDS: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', mp4: 'video/mp4', mov: 'video/quicktime', pdf: 'application/pdf', zip: 'application/zip', txt: 'text/plain', csv: 'text/csv', json: 'application/json', xml: 'application/xml', html: 'text/html' };
+
 async function send(args: string[]) {
-  const { values: v, positionals: [method, where] } = parse(args, { as: { type: 'string' }, header: { type: 'string', short: 'H', multiple: true }, json: { type: 'string' }, data: { type: 'string' }, lead: { type: 'string' }, reason: { type: 'string' }, full: { type: 'boolean' }, approval: { type: 'string' } });
+  const { values: v, positionals: [method, where] } = parse(args, { as: { type: 'string' }, header: { type: 'string', short: 'H', multiple: true }, json: { type: 'string' }, data: { type: 'string' }, form: { type: 'string', multiple: true }, lead: { type: 'string' }, reason: { type: 'string' }, full: { type: 'boolean' }, approval: { type: 'string' } });
   if (!method || !where) throw new UsageError('send <method> <address or path>, such as: send GET /api/me --as alice');
   if (!/^[A-Za-z]+$/.test(method)) throw new UsageError(`"${method}" is not a method.`);
-  if (v.json !== undefined && v.data !== undefined) throw new UsageError('Give --json or --data, not both.');
+  if ([v.json, v.data, v.form].filter((x) => x !== undefined).length > 1) throw new UsageError('Give one of --json, --data and --form.');
   let address = where;
   if (!/^https?:\/\//i.test(where)) {
-    const p = unmangle(where);
+    // Git Bash also turns /u/1 into U:/1.
+    const p = unmangle(where).replace(process.env.MSYSTEM ? /^([A-Z]):\/(.*)$/ : /$^/, (_m, d: string, rest: string) => `/${d.toLowerCase()}${rest ? `/${rest}` : ''}`);
     if (!p.startsWith('/')) throw new UsageError('Give a full address, or a path that starts with /.');
     const inc = need<any>(await c.call('scope_get')).scope.include;
     if (inc.length !== 1) throw new UsageError('More than one target is in scope, so give the full address.');
@@ -218,15 +226,28 @@ async function send(args: string[]) {
   if (!m) throw new UsageError(`"${address}" is not an address.`);
   const u = new URL(`${m[1]}://${m[2]}`), scheme = u.protocol === 'https:' ? 'https' : 'http';
   const target = { scheme, host: u.hostname, port: Number(u.port) || (scheme === 'https' ? 443 : 80) };
-  const body = v.json !== undefined ? await value(v.json) : v.data !== undefined ? await value(v.data) : '';
+  const bytesOf = (f: string) => { try { return fs.readFileSync(f); } catch { throw new UsageError(`${f} cannot be read.`); } };
+  // Text goes out as text. A file that is not text has to stay byte for byte what it is.
+  let data: Buffer | null = null, type = '';
+  if (v.form) {
+    const edge = `delicti${randomBytes(12).toString('hex')}`, parts: Buffer[] = [];
+    for (const f of v.form) {
+      const i = f.indexOf('='), field = f.slice(0, i), val = f.slice(i + 1);
+      if (i < 1 || /["\r\n]/.test(field)) throw new UsageError(`"${f}" is not name=value or name=@file.`);
+      const file = val.startsWith('@') ? val.slice(1) : null, ext = file ? path.extname(file).slice(1).toLowerCase() : '';
+      parts.push(Buffer.from(`--${edge}\r\nContent-Disposition: form-data; name="${field}"${file ? `; filename="${path.basename(file).replace(/"/g, '')}"\r\nContent-Type: ${KINDS[ext] ?? 'application/octet-stream'}` : ''}\r\n\r\n`), file ? bytesOf(file) : Buffer.from(unmangle(val)), Buffer.from('\r\n'));
+    }
+    data = Buffer.concat([...parts, Buffer.from(`--${edge}--\r\n`)]); type = `multipart/form-data; boundary=${edge}`;
+  } else if (v.data?.startsWith('@')) { const b = bytesOf(v.data.slice(1)); if (!isUtf8(b) || b.includes(0)) { data = b; type = KINDS[path.extname(v.data).slice(1).toLowerCase()] ?? 'application/octet-stream'; } }
+  const body = data ? '' : v.json !== undefined ? await value(v.json) : v.data !== undefined ? await value(v.data) : '';
   if (v.json !== undefined) { try { JSON.parse(body); } catch { throw new UsageError('--json is not valid JSON. If the shell removed the quotes, put it in a file and use --json @file.'); } }
   const heads = v.header ?? [];
   const bad = heads.find((h) => !/^[^:\s]+:/.test(h) || /[\r\n]/.test(h));
   if (bad) throw new UsageError(`"${bad}" is not a header. Write it as 'Name: value'.`);
   const has = (n: string) => heads.some((h) => h.toLowerCase().startsWith(`${n}:`));
   const lines = [`${method.toUpperCase()} ${m[3].startsWith('/') ? m[3] : `/${m[3]}`} HTTP/1.1`, ...(has('host') ? [] : [`Host: ${u.host}`]), ...heads,
-    ...(body && !has('content-type') ? [`Content-Type: ${v.json !== undefined ? 'application/json' : 'application/x-www-form-urlencoded'}`] : []), ...(has('connection') ? [] : ['Connection: close'])];
-  const r = need(await c.call('sender_request', { target, raw: `${lines.join('\r\n')}\r\n\r\n${body}`, as: v.as, reason: v.reason ?? 'Sent from the command line', ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
+    ...(data && !has('content-type') ? [`Content-Type: ${type}`] : []), ...(body && !has('content-type') ? [`Content-Type: ${v.json !== undefined ? 'application/json' : 'application/x-www-form-urlencoded'}`] : []), ...(has('connection') ? [] : ['Connection: close'])];
+  const r = need(await c.call('sender_request', { target, raw: `${lines.join('\r\n')}\r\n\r\n${body}`, ...(data ? { bodyBase64: data.toString('base64') } : {}), as: v.as, reason: v.reason ?? 'Sent from the command line', ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
   if (r.status === null || r.status === undefined) {
     say(`request ${r.id}: no answer (${r.error || 'the connection failed'})${r.identity ? `, as ${r.identity}` : ''}\nIf this keeps happening, the target may have stopped. If it stopped right after a request of yours, that request may be the cause: note it.`);
     return 1;
@@ -277,12 +298,13 @@ Examples:
   {"title":"Hidden paths","target":{"scheme":"http","host":"localhost","port":3000},"raw":"GET /§x§ HTTP/1.1\\r\\nHost: localhost:3000\\r\\nCookie: sid={{secret:...}}\\r\\nConnection: close\\r\\n\\r\\n","type":"sniper","payloadSets":[["api/admin","api/admin/users","api/export"]],"reason":"Look for addresses no page links to"}
 A normal test: start, look around with send, sign in each test account with send and make users with user, add leads, test them, run coverage, close what it lists, then report.
 C and C++ code: read "guide code" instead of the rest of this.
+When you were given an amount of time, use it. The first findings come quickly, and the ones that take reading come after them. Stop early only when you can name what you read and tried in every part of the app.
 If a command ends with exit code 3, a person has to act: tell them exactly what it printed and wait. Never answer for them.
 
 ${INSTRUCTIONS.split('\n').filter((l) => !ONLY_AI.test(l)).join('\n')}
 - If the app has an AI assistant or uses WebSockets, also read: ${launcher()} guide ai`;
 const CODE_GUIDE = () => `You are using Delicti from a terminal. Commands start with: ${launcher()}
-The text below names tools. In the terminal: research_map and research_show are "research [area]", research_add is "area" and "branch", research_dig is "dig", research_end is "end", research_looked is "looked", research_brief is "brief", task_next is "next", notes_plan is "lookup", notes_add is "note", native_build is "build", native_fuzz and native_fuzzing are "fuzz", native_replay is "replay". Pass the area with --area <id>. Use any other tool with: call <tool> name=value reason="..."
+The text below names tools. In the terminal: research_map and research_show are "research [area]", research_add is "area" and "branch", research_dig is "dig", research_end is "end", research_looked is "looked", research_brief is "brief", task_next is "next", notes_plan is "lookup", notes_add is "note", native_build is "build", native_fuzz and native_fuzzing are "fuzz", native_replay is "replay", native_measure is "measure". Pass the area with --area <id>. Use any other tool with: call <tool> name=value reason="..."
 An example round:
   area "Length of a name record" --at src/tinymsg.c:read_name --reach "tinymsg_parse gets the raw message" --priority high
   dig 1 "Is the length checked before the copy?"
@@ -436,6 +458,7 @@ async function compare(args: string[]) {
   const ids = positionals.flatMap((p) => p.split(',')).filter(Boolean).map((p) => int(p, 'A request id'));
   if (!ids.length) throw new UsageError('compare <request ids>, such as: compare 12 15 18');
   const r = need(await c.call('access_compare', { requestIds: ids, ...(v.as ? { as: v.as.split(',').map((s) => s.trim()).filter(Boolean) } : {}), reason: v.reason ?? 'What does each user get here', ...(v.lead ? { leadId: int(v.lead, '--lead') } : {}) }));
+  if (r.withheldButGiven.length) say(`Held back at one place, given at another\n${r.withheldButGiven.map((o: any) => `  ${JSON.stringify(o.value)}: held back from ${o.withheldFrom} at ${o.at}\n    but given at ${o.butGivenAt}\n    call findings_proveWithheld value=... ownerRequestId=${o.requests.owner} otherRequestId=${o.requests.other}${o.requests.given === o.requests.other ? '' : ` givenRequestId=${o.requests.given}`} promise="<why they should not get it>" reason="..."`).join('\n')}`);
   for (const x of r.compared) {
     say(`${x.url}`);
     for (const [who, what] of Object.entries(x.got)) say(`  ${who}: ${what}`);
@@ -444,7 +467,6 @@ async function compare(args: string[]) {
     if (hidden > 0) say(`    ${plural(hidden, 'more field')} differ: --full`);
     if (x.more) say(`    ${x.more} further fields differ and are not shown.`);
   }
-  if (r.withheldButGiven.length) say(`\nHeld back at one place, given at another\n${r.withheldButGiven.map((o: any) => `  ${JSON.stringify(o.value)}: held back from ${o.withheldFrom} at ${o.at}\n    but given at ${o.butGivenAt}\n    call findings_proveWithheld value=... ownerRequestId=${o.requests.owner} otherRequestId=${o.requests.other}${o.requests.given === o.requests.other ? '' : ` givenRequestId=${o.requests.given}`} promise="<why they should not get it>" reason="..."`).join('\n')}`);
   say(`\n${r.note}`);
 }
 
@@ -549,7 +571,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     const { values: v, positionals: [name] } = parse(args, { from: { type: 'string' }, marker: { type: 'string', multiple: true } });
     if (!name) { const ids = need<any>(await c.call('access_identities')); say(JSON.stringify(ids, null, 2)); return; }
     if (!v.from) throw new UsageError('user alice --from <request id> --marker alice@example.com');
-    need(await c.call('access_adoptSession', { name, requestId: int(v.from, '--from'), ...(v.marker ? { markers: v.marker } : {}), reason: `Test user ${name}` }));
+    need(await c.call('access_adoptSession', { name, requestId: int(v.from, '--from'), ...(v.marker ? { markers: v.marker.map(unmangle) } : {}), reason: `Test user ${name}` }));
     say(`${name} is ready. Send as them with: send GET / --as ${name}${v.marker ? '' : '\nNo marker was given. Add one with --marker, such as their email: without it nothing can be proved.'}`);
   },
   'access-test': accessTest,
@@ -562,7 +584,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     const load = (t: unknown) => { if (typeof t !== 'string' || !/^@[^\n]+$/.test(t)) return t; try { return fs.readFileSync(path.resolve(path.dirname(file), t.slice(1)), 'utf8').replace(/\r\n/g, '\n'); } catch { throw new UsageError(`${file} names ${t.slice(1)}, which cannot be read.`); } };
     recipe = { ...recipe, script: load(recipe.script), ...(recipe.files && typeof recipe.files === 'object' ? { files: Object.fromEntries(Object.entries(recipe.files).map(([k, t]) => [k, load(t)])) } : {}) };
     const { buildId } = need(await c.call('native_build', { ...recipe, reason: v.reason ?? 'Build the source', ...forArea(v), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
-    say(`Build ${buildId} started. The first one also prepares the compilers, which takes a few minutes.`);
+    say(`Build ${buildId} started.${buildId === 1 ? ' The first one also prepares the compilers, which takes a few minutes.' : ''}`);
     for (;;) {
       const b = need(await c.call('native_builds', { id: buildId, waitSeconds: 60, logLines: 60 }));
       if (b.status === 'running') continue;
@@ -578,12 +600,29 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     say(`${r.verdict === 'reproduced' ? 'CRASH REPRODUCED, needs review' : r.verdict === 'no-crash' ? 'No crash' : `Not counted (${r.verdict})`}. ${r.why}${r.crashId ? `\nCrash ${r.crashId}${r.findingId ? `, finding ${r.findingId}` : ''}\n\n${r.trace}` : r.output ? `\n\n${r.output}` : ''}`);
     if (r.area) say(`${r.area.function ?? r.area.file}: ${reachedLine(r.area.reached, r.area.crashedIn)}`);
   },
+  async measure(args) {
+    const { values: v, positionals: [program, ...files] } = parse(args, { build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' } });
+    if (!program || files.length < 2) throw new UsageError('measure <program> <ordinary input> <other inputs, up to five>');
+    const gone = files.find((f) => !fs.existsSync(f));
+    if (gone) throw new UsageError(`There is no file ${gone}.`);
+    const r = need(await c.call('native_measure', { program, inputs: files.map((f) => ({ name: path.basename(f), base64: fs.readFileSync(f).toString('base64') })), reason: v.reason ?? 'What does each input cost', ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v) }));
+    say(`Limits: ${r.limits.seconds} seconds and ${r.limits.memoryMb} MB. The worst of three runs each:`);
+    for (const x of r.inputs) say(`  ${x.name}  ${x.bytes.toLocaleString('en')} bytes  ${x.seconds.toFixed(2)} s  ${x.peakMb} MB${x.usedUp ? `  USED UP ITS ${x.usedUp.toUpperCase()}` : x.crashed ? '  CRASHED: see it with replay' : ''}${x.findingId ? `, finding ${x.findingId}, needs review` : ''}`);
+    say(r.note);
+  },
   async fuzz(args) {
     const { values: v, positionals: [program] } = parse(args, { minutes: { type: 'string' }, seeds: { type: 'string', multiple: true }, build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' } });
     if (!program) throw new UsageError('fuzz <program> --minutes 5 --seeds tests/data');
     const minutes = v.minutes ? Number(v.minutes) : 5;
     if (!(minutes >= 0.1 && minutes <= 60)) throw new UsageError('--minutes has to be from 0.1 to 60.');
-    const { fuzzId, startingInputs } = need(await c.call('native_fuzz', { program, minutes, seeds: ((v.seeds ?? []) as string[]).map(unmangle), reason: v.reason ?? `Fuzz ${program}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v) }));
+    // A path that is on this computer is read here. Any other is looked for in the source.
+    const own: string[] = [], inSource: string[] = [];
+    for (const s of (v.seeds ?? []) as string[]) {
+      if (!fs.existsSync(s)) { inSource.push(unmangle(s)); continue; }
+      const files = fs.statSync(s).isDirectory() ? fs.readdirSync(s, { withFileTypes: true }).filter((f) => f.isFile()).map((f) => path.join(s, f.name)) : [s];
+      for (const f of files) if (own.length < 500 && fs.statSync(f).size <= 1_000_000) own.push(fs.readFileSync(f).toString('base64'));
+    }
+    const { fuzzId, startingInputs } = need(await c.call('native_fuzz', { program, minutes, seeds: inSource, inputs: own, reason: v.reason ?? `Fuzz ${program}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v) }));
     const shown = new Set<string>();
     say(`Fuzzing ${program} for ${minutes} minutes from ${plural(startingInputs, 'starting input')}. Run ${fuzzId}.`);
     for (;;) {
@@ -691,6 +730,9 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     const { values: v } = parse(args, { out: { type: 'string' } });
     const md = need(await c.call('findings_report')).markdown as string;
     if (v.out) { fs.writeFileSync(v.out, md, 'utf8'); say(`Saved ${path.resolve(v.out)}`); } else say(md);
+    // Early stopping is the most common way to miss something, so what is left is said once more, at the moment it is easy to stop.
+    const left = need<{ left: string[] }>(await c.call('leads_coverage')).left;
+    if (left.length) say(`\nThe report says what was not done: ${left.join(', ')}. If you were given more time than you used, go on: read the code nobody has read, take the next promise (promises), and report again. The checks that are left are the least of it.`);
   },
   guide: ([part]) => say(part === 'code' ? CODE_GUIDE() : part === 'ai' ? INSTRUCTIONS.split('\n').filter((l) => ONLY_AI.test(l)).join('\n') : GUIDE()),
   async tools([name]) {
@@ -720,7 +762,11 @@ async function main(): Promise<number> {
   if (['version', '--version', '-v'].includes(name)) { say(createRequire(import.meta.url)('../../package.json').version); return 0; }
   if (!name || ['help', '--help', '-h'].includes(name)) { say(HELP); return 0; }
   if (!Object.hasOwn(commands, name)) throw new UsageError(`There is no command "${name}". Run help for the list.`);
-  if (name !== 'run' && args.includes('--help')) { say(HELP); return 0; }
+  if (name !== 'run' && args.includes('--help')) {
+    // The lines about this command, with the ones set further in that belong to it.
+    const rows = HELP.split('\n'), mine = rows.flatMap((l, i) => { if (!new RegExp(`^  ${name}(\\s|$)`).test(l)) return []; let n = i + 1; while (/^ {5,}\S/.test(rows[n] ?? '')) n++; return rows.slice(i, n); });
+    say(mine.length ? mine.join('\n') : HELP); return 0;
+  }
   const code = await commands[name](args);
   if (c.said.size) say(`\n${SAID}\n${[...c.said].map((s) => `  ${plain(s)}`).join('\n')}`);
   return typeof code === 'number' ? code : 0;

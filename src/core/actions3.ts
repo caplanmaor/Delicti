@@ -2,7 +2,7 @@ import { z } from 'zod';
 import WebSocket from 'ws';
 import type { Engine } from './engine.js';
 import { actorLabel, BlockedError, type Actor, type HeaderPairs, type Identity, type RequestRecord } from './types.js';
-import { parseRequest, prepareRaw, urlOf } from './httpText.js';
+import { bodyWords, header as headerOf, parseRequest, prepareRaw, urlOf } from './httpText.js';
 import { buildReplay, isAuthHeader } from './accessTester.js';
 import type { RawResponse } from './rawSender.js';
 import { viewRequest } from './actions.js';
@@ -94,21 +94,28 @@ function taggedValues(r: RequestRecord): string[] {
   return [...out].sort((a, b) => b.length - a.length);
 }
 
+/** The headers of a request with a body that is not text. */
+const withBody = (text: string, body: Buffer) => { const head = text.split(/\r?\n\r?\n/)[0].split(/\r?\n/).filter((l) => !/^content-length\s*:/i.test(l)); return Buffer.concat([Buffer.from(`${head.join('\r\n')}\r\nContent-Length: ${body.length}\r\n\r\n`), body]); };
+
 export function registerAgentTools(e: Engine) {
   e.define({
     name: 'sender.request', tool: 'sender', effect: 'network',
     schema: z.object({
       target: targetSchema, raw: z.string().min(1).describe('Full raw HTTP/1.1 request text.'), title: z.string().default('Request'),
       as: z.string().optional().describe('A test user. Their saved session replaces any cookie or authorization header in the request, so you can send as them without seeing their session.'),
+      bodyBase64: z.string().max(7_000_000).optional().describe('The body as base64, for a file or other binary data. `raw` then ends after its headers.'),
       timeoutMs: z.number().int().min(100).max(300_000).default(30_000),
     }),
+    asIs: ['bodyBase64'],
     description: 'Send one request in a single step: opens a Request Sender tab with it, sends it exactly as written and returns the response. Use `as` to send it as a test user. For a request you want to edit and resend, use sender.createTab and sender.send. A sent request cannot be undone.',
-    targets: (_e, p) => { const req = parseRequest(p.raw); return [{ url: urlOf(p.target, req.target), method: req.method, text: req.body.toString('utf8').slice(0, 100_000) }]; },
+    targets: (_e, p) => { const req = parseRequest(p.raw), body = p.bodyBase64 !== undefined ? Buffer.from(p.bodyBase64, 'base64') : req.body; return [{ url: urlOf(p.target, req.target), method: req.method, text: bodyWords(body, headerOf(req.headers, 'content-type') ?? '').slice(0, 1_000_000) }]; },
     run: async (e, p, actor, reason, ctx) => {
+      const data = p.bodyBase64 !== undefined ? Buffer.from(p.bodyBase64, 'base64') : null;
+      if (data && parseRequest(p.raw).body.length) throw new Error('Give the body once: in raw, or as bodyBase64.');
       const raw = p.as ? asUser(e, p.raw, p.target, p.as) : p.raw;
-      const tab = e.store.createTab({ title: p.title, group: null, target: p.target, raw, author: actorLabel(actor), changed: [] });
+      const tab = e.store.createTab({ title: p.title, group: null, target: p.target, raw: data ? `${raw.trimEnd()}\n\n(${data.length} bytes of data, sent with the request)` : raw, author: actorLabel(actor), changed: [] });
       const go = (text: string) => e.send(actor, {
-        target: p.target, bytes: prepareRaw(text, { fixLineEndings: true, updateContentLength: true }), source: 'sender', reason, timeoutMs: p.timeoutMs,
+        target: p.target, bytes: data ? withBody(text, data) : prepareRaw(text, { fixLineEndings: true, updateContentLength: true }), source: 'sender', reason, timeoutMs: p.timeoutMs,
         identity: p.as, leadId: ctx.leadId ?? e.draftLead('tab', tab.id),
       });
       let { id, response } = await go(raw), signedInAgain = false;

@@ -75,9 +75,9 @@ export function judgeRuns(runs: (Crash | null)[]): Verdict {
   const place = (at: Frame) => `${at.fn} (${at.file!.slice(PROJECT_DIR.length)}:${at.line})`;
   const hits = runs.filter((r): r is Crash => !!r), crash = hits[0] ?? null;
   if (!crash) return { verdict: 'no-crash', why: `It did not crash in ${runs.length} runs.`, crash: null };
-  if (hits.length < runs.length || new Set(hits.map((h) => h.key)).size > 1) return { verdict: 'unstable', why: hits.length < runs.length ? `It crashed in ${hits.length} of ${runs.length} runs.` : 'It crashed every time, but not in the same place.', crash };
-  if (crash.resource) return { verdict: 'resource', why: 'It used up its memory or time. That is a limit being reached, not a memory error.', crash };
+  if (hits.length < runs.length || new Set(hits.map((h) => h.key)).size > 1) return { verdict: 'unstable', why: hits.length < runs.length ? `It crashed in ${hits.length} of ${runs.length} runs and ended normally in the others.` : 'It crashed every time, but not in the same place.', crash };
+  if (crash.resource) return { verdict: 'resource', why: `${crash.type === 'timeout' ? 'It ran out of time' : 'It used more memory than it may have'}. That is not a memory error, but a small input that does this can still stop a service. Measure it next to an ordinary input with native.measure (in the terminal: measure).`, crash };
   if (crash.where === 'test-program') return { verdict: 'test-program', why: `The crash is in the test program itself (${crash.at!.file}:${crash.at!.line}), so it says nothing about the project.`, crash };
-  if (crash.where === 'unknown') return { verdict: 'unplaced', why: 'It crashes every time, but the trace does not show where. Build with -g and the given CFLAGS, then replay it.', crash };
+  if (crash.where === 'unknown') return { verdict: 'unplaced', why: 'It crashes every time, but the trace does not show where. If this program was built without $CFLAGS on purpose, replay the same input on the one built with them: that is the one that counts, and this run shows that a normal build crashes too.', crash };
   return { verdict: 'reproduced', why: `The same crash in ${runs.length} of ${runs.length} clean runs, in ${place(crash.at!)}.`, crash };
 }

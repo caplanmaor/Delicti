@@ -77,6 +77,16 @@ delicti opinion 1 "Reached by any client. Compare len with the buffer size first
 - `same` puts crashes with one cause under one finding. With `--fixed`, Delicti runs their inputs on the program that holds the fix, and none may crash. `delicti approve split <crash id>` takes one out again.
 - `opinion` says how the crash is reached, how serious it is and whether it is already public (`--known <link>`). It goes in the report as the agent's words. It never confirms anything.
 
+### Inputs that cost too much
+
+A small file that uses up the memory or the time of a service is a problem too, although nothing crashes.
+
+```sh
+delicti measure parse ordinary.xml nested.xml entities.xml
+```
+
+`measure` runs each input three times and says how long it took and how much memory it needed. An input that uses up either one, while the ordinary first one needs little, becomes a finding for you to review.
+
 Delicti keeps the last three builds of each project as Docker images, and its compilers as `delicti-native`. To remove them all: `docker image prune -a --filter label=dev.delicti=1`.
 
 ## Sharing and privacy rules
@@ -91,6 +101,7 @@ delicti compare 12 15 18
 - `promises` needs `--source`. It lists what the documentation and the comments say about who may see or do what, with file and line, and the newest features. Each promise is something to test.
 - `compare` sends the same addresses as every test user and signed out. It shows field by field who gets what, and each value that was held back at one address and given at another.
 - `call findings_proveWithheld` records such a value as a finding for you to review. A fixed rule checks the replies, but whether the value was meant to be private is your decision.
+- `send POST /upload --form title=Test --form file=@photo.jpg` uploads a file as a browser does.
 - `body <request id> --save <file>` keeps a picture the target sent, so that you can look at it.
 
 ## In CI

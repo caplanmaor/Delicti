@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { callTool, Engine, TESTER } from '../src/core/index.js';
+import { bodyWords } from '../src/core/httpText.js';
 import { judge } from '../src/core/accessTester.js';
 import { contradictions, leavesOf } from '../src/core/compare.js';
 import { promisesOf, readFirst } from '../src/core/promises.js';
@@ -136,6 +137,27 @@ describe('records made in the test', () => {
     expect((await send('DELETE /api/owners/c0ffee00-0000-4000-8000-000000000001', 'bob')).status).toBe('blocked');
     await send('POST /api/albums/user/edit', 'alice', { id: 31, title: 't' });
     expect((await send('DELETE /api/albums/user/31', 'bob')).status).toBe('blocked');
+  });
+});
+
+describe('a file in a request', () => {
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16]), Buffer.from('http://ns.adobe.com/xap/1.0/'), Buffer.from([0, 0x80, 0xfe, 13, 10, 13, 10, 0xff])]);
+  const upload = (b: Buffer, type = 'image/jpeg') => call('sender_request', { target: { scheme: 'http', host: '127.0.0.1', port }, as: 'alice', raw: `POST /api/files HTTP/1.1\nHost: x\nContent-Type: ${type}\nConnection: close\n\n`, bodyBase64: b.toString('base64') });
+  it('arrives byte for byte, and an address inside a picture does not hold it back', async () => {
+    const r = await upload(jpg);
+    expect(r.status).toBe('ok');
+    const sent = e.store.getRequest(r.result.id)!;
+    expect(Buffer.compare(sent.reqBody, jpg)).toBe(0);
+    expect(sent.reqHeaders.filter(([k]) => /content-length/i.test(k))).toEqual([['Content-Length', String(jpg.length)]]);
+  });
+  it('is still held back when the target would go to the address', async () => {
+    expect((await upload(Buffer.from('<svg><image href="http://inside.corp/x"/></svg>'), 'image/svg+xml')).status).toBe('needs_approval');
+    const film = Buffer.from('\0\0\0\x18ftypmp42....url \0\0\0\0http://inside.corp/a.mp4', 'latin1');
+    expect((await upload(film, 'video/mp4')).status).toBe('needs_approval');
+    const part = (b: string) => Buffer.from(`--B\r\nContent-Disposition: form-data; name="f"; filename="a"\r\n\r\n${b}\r\n--B--\r\n`, 'latin1');
+    expect(bodyWords(part(jpg.toString('latin1')), 'multipart/form-data; boundary=B')).not.toContain('adobe');
+    expect(bodyWords(part('#EXTM3U\nhttp://inside.corp/x'), 'multipart/form-data; boundary=B')).toContain('inside.corp');
+    expect(bodyWords(Buffer.concat([part(jpg.toString('latin1')), Buffer.from('http://inside.corp')]), 'multipart/form-data; boundary=B')).toContain('inside.corp');
   });
 });
 

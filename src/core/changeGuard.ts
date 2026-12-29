@@ -125,7 +125,7 @@ export class ChangeGuard {
     for (const n of named) {
       if (n.kinds.some((k) => made.has(keyOf(host, k, n.id)))) continue;
       if (effect === 'update' && as && ids[as] && this.owns(host, as, n)) continue;
-      return `Not sent: ${what} would ${effect === 'delete' ? 'delete' : 'change'} ${n.kinds.at(-1) ?? 'record'} ${this.hide(n.id).slice(0, 60)}, which was not created in this test${effect === 'delete' ? '' : as && ids[as] ? `, and no recorded reply shows it is ${as}'s own` : ', and the request is not sent as a test user'}. ${HOW}`;
+      return `Not sent: ${what} would ${effect === 'delete' ? 'delete' : 'change'} ${n.kinds.at(-1) ?? 'record'} ${this.hide(n.id).slice(0, 60)}, which was not created in this test${effect === 'delete' ? '' : as && ids[as] ? `, and no recorded reply shows it is ${as}'s own: read it as ${as} first, in a reply that holds one of their markers (${ids[as].markers.map((m) => JSON.stringify(this.hide(m))).join(', ') || 'none is set'}) and nobody else's` : ', and the request is not sent as a test user'}. ${HOW}`;
     }
     return null;
   }
@@ -141,8 +141,11 @@ export class ChangeGuard {
       if (s.port !== at.port || s.status === null || s.status < 200 || s.status > 299) return false;
       const a = addressOf(s.path);
       const last = namedIn(a, a.query).at(-1);
-      if (!last || !same(last, n)) return false;
+      if (!last || !last.kinds.some((k) => n.kinds.includes(k))) return false;
       const text = store.getRequest(s.id)?.respBody.toString('utf8') ?? '';
+      // A record can have a second name, such as the hash of a photo. The reply about the record itself says so.
+      if (last.id !== n.id && !text.includes(n.id)) return false;
+      if (last.id !== n.id) { try { const o = JSON.parse(text); if (!Object.entries(o).some(([k, v]) => v === n.id && /^(_?id|uuid|guid|slug|hash|\w+_hash)$/i.test(k))) return false; } catch { return false; } }
       return mine.some((m) => text.includes(m)) && !others.some((m) => text.includes(m));
     });
   }

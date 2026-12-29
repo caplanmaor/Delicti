@@ -85,6 +85,17 @@ export function prepareRaw(
   return Buffer.concat([Buffer.from(head + sep, 'utf8'), body]);
 }
 
+const MEDIA = (b: Buffer) => { const h = b.subarray(0, 12).toString('latin1'); return h.startsWith('\xff\xd8\xff') || h.startsWith('\x89PNG\r\n') || /^GIF8[79]a/.test(h) || (h.startsWith('RIFF') && /^(WEBP|WAVE|AVI )/.test(h.slice(8))) || h.slice(4, 8) === 'ftyp' || h.startsWith('\x1aE\xdf\xa3') || h.startsWith('ID3') || h.startsWith('OggS'); };
+/** A picture, a film or sound says who made it, often with an address nobody visits. An address a player would fetch is another matter, so a film that points outside itself still counts. */
+const quiet = (b: Buffer) => MEDIA(b) && !/url \0{3}[\0\x01]https?:/i.test(b.toString('latin1'));
+/** What a request body says to the target, with pictures, films and sound left out. */
+export function bodyWords(body: Buffer, type: string): string {
+  if (quiet(body)) return '';
+  const edge = /^multipart\/.*boundary="?([^";]+)"?/i.exec(type)?.[1];
+  if (!edge) return body.toString('utf8');
+  return body.toString('latin1').split(`--${edge}`).map((p) => { const at = p.indexOf('\r\n\r\n'); return at >= 0 && quiet(Buffer.from(p.slice(at + 4), 'latin1')) ? p.slice(0, at) : Buffer.from(p, 'latin1').toString('utf8'); }).join('\n');
+}
+
 export function decodeBody(body: Buffer, headers: HeaderPairs): Buffer {
   const enc = (header(headers, 'content-encoding') ?? '').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
   let out = body;

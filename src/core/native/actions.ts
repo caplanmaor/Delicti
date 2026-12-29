@@ -8,7 +8,7 @@ import type { NativeBuild, NativeCrash } from '../store.js';
 import { actorLabel, BlockedError, type Actor } from '../types.js';
 import { original, reachedIn } from './copies.js';
 import { changedIn, judgeRuns, parseCrash, type Crash } from './crash.js';
-import { CFLAGS, DEFAULT_NATIVE_LIMITS, PACKAGE_HOSTS, type NativeLimits, type Reached } from './sandbox.js';
+import { CFLAGS, DEFAULT_NATIVE_LIMITS, PACKAGE_HOSTS, type Measured, type NativeLimits, type Reached } from './sandbox.js';
 import type { Program, Recipe } from './recipe.js';
 import { SEVERITIES, type Severity } from '../severity.js';
 import { dictionaryFor, gradeRun } from './workshop.js';
@@ -198,17 +198,78 @@ export function registerNative(e: Engine) {
   });
 
   e.define({
+    name: 'native.measure', tool: 'native', effect: 'compute', hidden: noSource,
+    schema: z.object({
+      program: name.describe('The name of a test program from the build.'), buildId: z.number().int().optional().describe('Default: the latest build that worked.'), source: z.string().optional(),
+      inputs: z.array(z.object({ name: z.string().max(200), base64: z.string().max(MAX_INPUT * 1.4) })).min(2).max(6).describe('First an ordinary input. Then the ones to compare with it, such as the same thing two and four times as large.'),
+    }),
+    asIs: ['inputs'],
+    description: 'Run inputs and measure how long each takes and how much memory it needs at most. Use it for inputs that make the code work or reserve far more than their size explains: deep or repeated nesting, entities, a count or a length that is believed. An input that uses up its time or memory in 3 of 3 clean runs, while the ordinary first one needs little, becomes a finding that waits for the tester\'s review.',
+    run: (en, p, actor, reason, ctx) => {
+      const { build, image, prog } = programOf(en, p), store = en.store, inputs = p.inputs.map((x) => ({ name: x.name, data: Buffer.from(x.base64, 'base64') }));
+      return en.compute(`measuring ${p.program}`, (3 * inputs.length * (en.nativeLimits.replaySeconds + 5)) / 60, async (signal, limits) => {
+        if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
+        const all: { name: string; data: Buffer; runs: (Measured & { spent: 'time' | 'memory' | null; crash: Crash | null })[] }[] = [];
+        for (const i of inputs) {
+          const runs = [];
+          for (let n = 0; n < 3; n++) {
+            const r = await sandbox().measure(image, prog, i.data, limits, signal);
+            if (signal.aborted) throw new BlockedError('It was stopped.');
+            const crash = parseCrash(r.output, r.exitCode < 0 ? 128 - r.exitCode : r.exitCode);
+            runs.push({ ...r, crash, spent: spentOf(r, crash, limits) });
+          }
+          all.push({ ...i, runs });
+        }
+        return () => {
+          const roundId = roundFor(en, actor, ctx.leadId, reason), top = (r: Measured[], k: 'seconds' | 'peakMb') => Math.max(...r.map((x) => x[k])), base = all[0];
+          if (roundId) store.countReplay(roundId);
+          const calm = base.runs.every((r) => !r.spent && !r.crash) && top(base.runs, 'seconds') < limits.replaySeconds / 4 && top(base.runs, 'peakMb') < limits.memoryMb / 4;
+          const area = ctx.leadId ? store.getArea(ctx.leadId) : null;
+          const rows = all.map((x, n) => {
+            const spent = x.runs[0].spent, row = { name: x.name, bytes: x.data.length, seconds: Number(top(x.runs, 'seconds').toFixed(2)), peakMb: top(x.runs, 'peakMb'), exitCode: x.runs[0].exitCode, usedUp: x.runs.every((r) => r.spent === spent) ? spent : null, crashed: x.runs.some((r) => r.crash && !r.spent) };
+            // More input takes longer everywhere. It has to cost far more than its size explains.
+            const cost = row.usedUp === 'time' ? row.seconds / Math.max(0.05, top(base.runs, 'seconds')) : row.peakMb / Math.max(30, top(base.runs, 'peakMb'));
+            if (!n || !row.usedUp || !calm || cost < 3 * Math.max(1, row.bytes / Math.max(1, base.data.length) / 1000)) return row;
+            const what = row.usedUp === 'time' ? `more than ${limits.replaySeconds} seconds` : `all of its ${limits.memoryMb} MB of memory`;
+            const why = `${row.bytes.toLocaleString('en')} bytes of input used up ${what} in 3 of 3 clean runs. An ordinary input of ${base.data.length.toLocaleString('en')} bytes took ${top(base.runs, 'seconds').toFixed(2)} seconds and ${top(base.runs, 'peakMb')} MB.`;
+            const trace = [...all.map((y) => `${y.name}: ${y.data.length} bytes, ${top(y.runs, 'seconds').toFixed(2)} s, ${top(y.runs, 'peakMb')} MB`), '', x.runs[0].output.trim().slice(-4000)].join('\n');
+            const own = x.runs[0].crash, crash: Crash = { type: row.usedUp === 'time' ? 'timeout' : 'out-of-memory', access: null, frames: own?.frames ?? [], at: own?.at ? original(build.altered, own.at) : null, where: own?.where ?? 'unknown', resource: true, key: `used-up|${row.usedUp}|${p.program}|${area?.fn ?? area?.file ?? ''}`, trace };
+            const same = store.listCrashes().find((c) => c.key === crash.key && c.source === build.source && c.verdict === 'reproduced');
+            const crashId = store.addCrash({ author: actorLabel(actor), source: build.source, buildId: build.id, program: p.program, input: x.data, crash, verdict: 'reproduced', why, runs: 3, leadId: ctx.leadId, roundId });
+            let findingId = same?.findingId ?? null;
+            if (!same) {
+              findingId = store.addFinding({
+                author: actorLabel(actor), kind: 'crash', status: 'needs_review', leadId: ctx.leadId, requestIds: [],
+                title: `Small input uses up ${row.usedUp === 'time' ? 'the time' : 'the memory'}: ${area ? `${area.fn ?? ''}${area.fn ? ' in ' : ''}${area.file}` : `test program ${p.program}`}`,
+                proof: `${why}${UNCONFIRMED}`, evidence: { crashId, trace, program: p.program, buildId: build.id },
+              });
+              en.placeFinding(findingId, [], ctx.leadId, actor);
+            }
+            if (findingId) store.setCrashFinding(crashId, findingId);
+            return { ...row, crashId, findingId };
+          });
+          en.changed('findings', 'access', 'leads');
+          return { result: { limits: { seconds: limits.replaySeconds, memoryMb: limits.memoryMb }, inputs: rows, note: calm ? 'These programs are built to find memory errors, which makes them slower and larger. Compare the rows with each other, not with a normal build.' : 'The first input is no ordinary one: it crashed or needed a lot itself, so nothing was recorded. Put a plain valid input first.' }, detail: `${rows.length} inputs measured` };
+        };
+      }).then((done) => done());
+    },
+  });
+
+  e.define({
     name: 'native.fuzz', tool: 'native', effect: 'compute', hidden: noSource,
     schema: z.object({
       program: name.describe('The name of a libFuzzer test program from the build: one linked with $FUZZER.'), buildId: z.number().int().optional().describe('Default: the latest build that worked.'), source: z.string().optional(),
       minutes: z.number().min(0.1).max(60).default(5),
       seeds: z.array(z.string().max(400)).max(50).default([]).describe('Files or folders in the source to start from, such as tests/data. Real examples of the format help more than time does.'),
+      inputs: z.array(z.string().max(MAX_INPUT * 1.4)).max(500).default([]).describe('Starting inputs that are not in the source, as base64, such as files you made by hand.'),
     }),
+    asIs: ['inputs'],
     description: 'Look for inputs that crash a test program, by running it on many changed inputs in a container with no network. Every crash found is replayed in clean containers, as native.replay does, and crashes with the same cause are counted once. A later run on the same program goes on from the inputs this one found. Returns an id at once: follow it with native.fuzzing. It also measures which lines of the project never ran. If the number of places reached stops growing early, the test program or the starting inputs do not get past a check in the code: read it, and improve them.',
     run: (en, p, actor, reason, ctx) => {
       const { build, image, prog } = programOf(en, p);
       const store = en.store, seconds = Math.round(p.minutes * 60);
       const seeds = p.seeds.flatMap((x) => readSeeds(sourceOf(p.source ?? build.source), x));
+      seeds.push(...p.inputs.map((x) => Buffer.from(x, 'base64')));
       seeds.push(...store.lastCorpus(build.source, p.program));
       const roundId = roundFor(en, actor, ctx.leadId, reason);
       const id = store.addFuzz({ author: actorLabel(actor), source: build.source, buildId: build.id, program: p.program, minutes: p.minutes, leadId: ctx.leadId, roundId });
@@ -364,6 +425,8 @@ export const describe = (type: string, access: string | null) => {
   return `${plain[type] ?? type.replace(/-/g, ' ')}${access ? ` (${access})` : ''}`;
 };
 
+/** What a run ran out of, if anything. */
+const spentOf = (r: Measured, crash: Crash | null, l: NativeLimits): 'time' | 'memory' | null => (r.timedOut || crash?.type === 'timeout' ? 'time' : /^(out-of-memory|allocation-size-too-big|calloc-overflow)$/.test(crash?.type ?? '') || (r.exitCode === -9 && r.peakMb > l.memoryMb / 2) || r.peakMb >= l.memoryMb * 0.9 ? 'memory' : null);
 const UNCONFIRMED = ' Not confirmed: somebody has to check that real outside input can reach it, and that the test program uses the code correctly.';
 const titleOf = (c: Crash) => `${describe(c.type, c.access)}: ${c.at!.fn.replace(/\(.*$/, '')} in ${c.at!.file!.replace(/^\/src\//, '')}:${c.at!.line}`;
 

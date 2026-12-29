@@ -99,13 +99,13 @@ export function registerCompare(e: Engine) {
         return { url: row[0].url, got: Object.fromEntries(row.map((s) => [s.who, `${s.what} (request ${s.id})`])), differentFields: differ.slice(0, 60).map((at) => ({ field: at, ...Object.fromEntries(open.map((s) => [s.who, show(s, at)])) })), ...(differ.length > 60 ? { more: differ.length - 60 } : {}) };
       });
       const odd = contradictions(rows, Object.keys(e.identities));
-      return { result: { compared, withheldButGiven: odd, note: odd.length ? 'Each of these is a place to look, not proof of a problem: a value may be meant to be visible in one place. Check what the project promises about it, then use findings.proveWithheld.' : 'Nothing that was held back at one of these addresses was given at another.' }, detail: `${rows.length} address${rows.length === 1 ? '' : 'es'} as ${who.length} users: ${odd.length} withheld in one place and given in another` };
+      return { result: { withheldButGiven: odd, compared, note: odd.length ? 'Each of these is a place to look, not proof of a problem: a value may be meant to be visible in one place. Check what the project promises about it, then use findings.proveWithheld.' : 'Nothing that was held back at one of these addresses was given at another.' }, detail: `${rows.length} address${rows.length === 1 ? '' : 'es'} as ${who.length} users: ${odd.length} withheld in one place and given in another` };
     },
   });
   e.define({
     name: 'findings.proveWithheld', tool: 'findings', effect: 'draft',
     schema: z.object({
-      value: z.string().min(5).max(400).describe('The exact value, such as a name or an id you chose yourself.'),
+      value: z.union([z.string(), z.number()]).transform(String).pipe(z.string().min(5).max(400)).describe('The exact value, such as a name or an id you chose yourself. Five characters or more, because a short one can match by chance.'),
       ownerRequestId: z.number().int().describe('The owner\'s request whose reply holds the value.'),
       otherRequestId: z.number().int().describe('The same address, sent as the other user or signed out: refused, or without the value in that field.'),
       givenRequestId: z.number().int().optional().describe('Where the other user got the value anyway. Leave out when it is in the same reply, in another field.'),

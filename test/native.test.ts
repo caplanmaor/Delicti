@@ -12,7 +12,7 @@ import { recipeText } from '../src/core/native/recipe.js';
 import { Copies, original, shiftsOf, type Altered } from '../src/core/native/copies.js';
 import { severityOf } from '../src/core/severity.js';
 import { judgeRuns, parseCrash } from '../src/core/native/crash.js';
-import { DEFAULT_NATIVE_LIMITS, DockerSandbox, fuzzArgs, parseReached, parseStats, reachArgs, replayArgs, type Reached, stage, type BuildJob, type FuzzResult, type RunResult, type Sandbox } from '../src/core/native/sandbox.js';
+import { DEFAULT_NATIVE_LIMITS, DockerSandbox, fuzzArgs, parseReached, parseStats, reachArgs, replayArgs, type Reached, stage, type BuildJob, type FuzzResult, type Measured, measureArgs, parseMeasure, type RunResult, type Sandbox } from '../src/core/native/sandbox.js';
 
 const LIB = path.resolve('scripts/practice-lib');
 const recipe = JSON.parse(fs.readFileSync(path.join(LIB, 'recipe.json'), 'utf8'));
@@ -134,14 +134,15 @@ const build = async (over: Record<string, unknown> = {}) => {
 };
 
 describe('building and replaying, with the container stood in for', () => {
-  let altered: Altered, one: Reached[] | null, answers: RunResult[], jobs: BuildJob[], hold: Promise<void> | null, found: FuzzResult, seeded: string[][];
+  let altered: Altered, one: Reached[] | null, answers: RunResult[], jobs: BuildJob[], hold: Promise<void> | null, found: FuzzResult, seeded: string[][], costs: (i: Buffer) => Measured;
   const out = (output: string, exitCode = 77): RunResult => ({ output, exitCode, ms: 1, timedOut: false });
   beforeEach(async () => {
-    altered = {}; one = null; answers = []; jobs = []; hold = null; seeded = [];
+    altered = {}; one = null; costs = () => ({ seconds: 0.1, peakMb: 40, exitCode: 0, timedOut: false, output: '' }); answers = []; jobs = []; hold = null; seeded = [];
     found = { started: true, stats: { runs: 100, perSecond: 10, reached: 50, inputs: 2, crashes: 3, seconds: 10 }, log: '', crashes: [], corpus: [Buffer.from('kept')], reached: null };
     await open({
       build: async (j) => { jobs.push(j); await Promise.race([hold, new Promise((r) => j.signal.addEventListener('abort', r))]); return { ok: !j.signal.aborted, why: 'Built.', log: 'log', image: 'img', skipped: [], refused: [], altered }; },
       reach: async () => one,
+      measure: async (_i, _p, input) => costs(input),
       run: async () => answers.length > 1 ? answers.shift()! : answers[0],
       fuzz: async (_i, _p, seeds) => { seeded.push(seeds.map(String)); return found; },
       hasImage: async () => true, removeImage: async () => {},
@@ -159,6 +160,34 @@ describe('building and replaying, with the container stood in for', () => {
     expect((await build()).status).toBe('ok');
     expect((await build({ script: 'make' })).status).toBe('ok');
     expect(jobs).toHaveLength(2);
+  });
+  it('records a small input that uses up its time or memory, next to an ordinary one', async () => {
+    await build();
+    const b = (s: string) => Buffer.from(s).toString('base64'), ask = (...i: string[]) => call('native_measure', { program: 'parse', inputs: i.map((x) => ({ name: x, base64: b(x) })) });
+    expect((await ask('plain', 'other')).result.inputs.map((x: any) => x.usedUp)).toEqual([null, null]);
+    expect(e.store.listFindings()).toHaveLength(0);
+    costs = (i) => (String(i) === 'bomb' ? { seconds: 3, peakMb: 2000, exitCode: -9, timedOut: false, output: '' } : String(i) === 'slow' ? { seconds: 20, peakMb: 40, exitCode: -9, timedOut: true, output: '' } : { seconds: 0.1, peakMb: 40, exitCode: 0, timedOut: false, output: '' });
+    const r = (await ask('plain', 'bomb', 'slow')).result;
+    expect(r.inputs.map((x: any) => x.usedUp)).toEqual([null, 'memory', 'time']);
+    expect(e.store.listFindings().map((f) => [f.kind, f.status])).toEqual([['crash', 'needs_review'], ['crash', 'needs_review']]);
+    await ask('plain', 'bomb');
+    expect(e.store.listFindings()).toHaveLength(2);
+    // Without an ordinary input to compare with, nothing is shown.
+    expect((await ask('bomb', 'slow')).result.note).toContain('nothing was recorded');
+    expect((await call('findings_report')).result.markdown).toContain('Small input uses up the memory');
+    await e.dispatch(TESTER, 'native.review', { findingId: 1, decision: 'confirm', inputReachesIt: true, programIsCorrect: true });
+    expect(e.store.getFinding(1)!.status).toBe('confirmed');
+  });
+  it('believes only the line of its own watcher', () => {
+    expect(parseMeasure('aa 9.0 1 0 0\nbb 1.250 204800 -9 1\n', 'bb')).toEqual({ seconds: 1.25, peakMb: 200, exitCode: -9, timedOut: true });
+    expect(parseMeasure('bb is fine\n', 'bb')).toBeNull();
+    expect(measureArgs('img', 'n', 'mark', { name: 'p', path: '/delicti/p', args: ['{input}'] }, DEFAULT_NATIVE_LIMITS).slice(-4)).toEqual(['mark', '20', '/delicti/p', '/tmp/input']);
+  });
+  it('starts fuzzing from files that are not in the source', async () => {
+    await build();
+    await call('native_fuzz', { program: 'parse', minutes: 0.1, seeds: ['examples/good.bin'], inputs: [Buffer.from('mine').toString('base64')] });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(seeded[0]).toContain('mine'); expect(seeded[0]).toHaveLength(2);
   });
   it('raises one finding for one problem, and leaves confirming it to the tester', async () => {
     await build();
@@ -402,6 +431,15 @@ describe.skipIf(!process.env.DELICTI_DOCKER)('for real, in Docker', () => {
     expect((await call('native_replay', { program: 'parse', file: 'examples/good.bin', leadId: id })).result).toMatchObject({ verdict: 'no-crash', area: { reached: { covered: expect.any(Number) } } });
     const r = (await call('native_replay', { program: 'parse', file: 'examples/bad.bin' })).result;
     expect(r).toMatchObject({ verdict: 'reproduced', type: 'heap-buffer-overflow', access: 'write', at: { fn: 'read_name', file: '/src/src/tinymsg.c' } });
+  });
+  it('measures time and memory', { timeout: 900_000 }, async () => {
+    await e.dispatch(TESTER, 'native.setLimits', { memoryMb: 512, replaySeconds: 4 });
+    const src = '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nint main(int c,char**v){int k=fgetc(fopen(v[1],"r"));if(k==\'m\')for(;;){char*p=malloc(1<<20);if(p)memset(p,1,1<<20);}while(k==\'t\');return 0;}\n';
+    await build({ script: 'clang -O0 -o /delicti/cost /delicti/cost.c', files: { 'cost.c': src }, programs: [{ name: 'cost', path: '/delicti/cost' }] });
+    const r = (await call('native_measure', { program: 'cost', inputs: ['x', 'm', 't'].map((x) => ({ name: x, base64: Buffer.from(x).toString('base64') })) })).result;
+    expect(r.inputs.map((x: any) => x.usedUp)).toEqual([null, 'memory', 'time']);
+    expect(r.inputs[0].peakMb).toBeLessThan(64);
+    expect(e.store.listFindings()).toHaveLength(2);
   });
   it('finds the planted bug by itself, starting from a good example', { timeout: 900_000 }, async () => {
     await build();

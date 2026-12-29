@@ -120,6 +120,23 @@ export function replayArgs(image: string, name: string, p: Program, l: NativeLim
     '-e', `ASAN_OPTIONS=${ASAN}`, '-e', 'HOME=/tmp', ...lockedDown(l, 64), image, 'bash', '-c', 'cat > /tmp/input && exec "$@"', 'replay', p.path, ...p.args.map((a) => a.replaceAll('{input}', '/tmp/input'))];
 }
 
+/** Runs the program under a small watcher that says how long it took and how much memory it had at most. The mark is random, so the program cannot pass off a line of its own. */
+const WATCH = `import resource,signal,subprocess,sys,time
+mark,limit=sys.argv[1],float(sys.argv[2])
+t=time.monotonic(); p=subprocess.Popen(sys.argv[3:],stdin=subprocess.DEVNULL); late=0
+try: p.wait(limit)
+except subprocess.TimeoutExpired: late=1; p.kill(); p.wait()
+s=time.monotonic()-t
+sys.stderr.write("\\n%s %.3f %d %d %d\\n"%(mark,s,resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,p.returncode,late))`;
+export function measureArgs(image: string, name: string, mark: string, p: Program, l: NativeLimits): string[] {
+  const args = replayArgs(image, name, p, l), at = args.indexOf('bash');
+  return [...args.slice(0, at), 'bash', '-c', 'cat > /tmp/input && exec python3 -c "$@"', 'measure', WATCH, mark, String(l.replaySeconds), ...args.slice(at + 4)];
+}
+export function parseMeasure(output: string, mark: string): Omit<Measured, 'output'> | null {
+  const m = [...output.matchAll(new RegExp(`^${mark} ([\\d.]+) (\\d+) (-?\\d+) ([01])\\s*$`, 'gm'))].pop();
+  return m ? { seconds: Number(m[1]), peakMb: Math.round(Number(m[2]) / 1024), exitCode: Number(m[3]), timedOut: m[4] === '1' } : null;
+}
+
 /** The same clean run, but to see which lines of the project one input reaches. Only for libFuzzer programs. */
 export function reachArgs(image: string, name: string, p: Program, l: NativeLimits): string[] {
   const args = replayArgs(image, name, p, l), at = args.indexOf('bash');
@@ -207,9 +224,13 @@ export function stage(root: SourceRoot, to: string): { skipped: string[]; script
   return { skipped, scripts };
 }
 
+/** What one run cost. */
+export interface Measured { seconds: number; peakMb: number; /** Minus a signal's number when a signal ended it. */ exitCode: number; timedOut: boolean; output: string }
 export interface Sandbox {
   build(job: BuildJob): Promise<BuildResult>;
   run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult>;
+  /** The same, with the time and the memory it took. */
+  measure(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<Measured>;
   /** Looks for inputs that crash a program, for this many seconds. */
   fuzz(image: string, p: Program, seeds: Buffer[], seconds: number, l: NativeLimits, signal: AbortSignal, onStats: (s: FuzzStats) => void, /** Words of the format, as libFuzzer reads them. */ words?: string): Promise<FuzzResult>;
   /** Which functions of the project one input reaches. Null when it cannot be measured. */
@@ -350,5 +371,15 @@ export class DockerSandbox implements Sandbox {
     const r = await docker(replayArgs(image, name, p, l), { input, timeoutMs: l.replaySeconds * 1000 + 3000, signal, onTimeout: kill });
     if (r.code === 125) throw new Error(`Docker could not start the program: ${r.output.trim().slice(-400)}`);
     return { exitCode: r.timedOut ? null : r.code, output: r.output, ms: r.ms, timedOut: r.timedOut };
+  }
+
+  async measure(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<Measured> {
+    const name = `delicti-replay-${randomBytes(5).toString('hex')}`, mark = randomBytes(12).toString('hex');
+    const kill = () => { void docker(['kill', name], { timeoutMs: 20_000 }).catch(() => {}); };
+    const r = await docker(measureArgs(image, name, mark, p, l), { input, timeoutMs: l.replaySeconds * 1000 + 15_000, signal, onTimeout: kill });
+    if (r.code === 125) throw new Error(`Docker could not start the program: ${r.output.trim().slice(-400)}`);
+    const got = parseMeasure(r.output, mark), output = r.output.split('\n').filter((x) => !x.startsWith(mark)).join('\n');
+    // Without its line the watcher was ended too, which happens when the container as a whole ran out of memory.
+    return got ? { ...got, output } : { seconds: r.ms / 1000, peakMb: r.timedOut ? 0 : l.memoryMb, exitCode: -9, timedOut: r.timedOut, output };
   }
 }
