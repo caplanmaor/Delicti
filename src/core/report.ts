@@ -1,4 +1,5 @@
-import { maybeKnown } from './recon.js';
+import { maybeKnown, reconOf } from './recon.js';
+import { notesOf } from './steer.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Engine } from './engine.js';
@@ -67,6 +68,15 @@ function coveredOf(e: Engine): string[] {
   const left = unfinishedWork(e);
   if (left) out.push(`Left to do: ${left.short.join(', ')}.`, '');
   return out;
+}
+
+/** What came from outside the project, so that a reader can check it. */
+function lookedUpOf(e: Engine): string[] {
+  const notes = notesOf(e), gathered = e.store.kvGet<{ name: string }[]>('sources', []).flatMap((s) => { const r = reconOf(e, s.name); return r ? [{ s, r }] : []; }), clean = (s: string) => e.redactor.redactText(s).replace(/\s+/g, ' ');
+  if (!notes.length && !gathered.length) return [];
+  return ['## What was looked up', '',
+    ...gathered.map(({ s, r }) => { const n = (k: string) => r.items.filter((i) => i.kind === k).length; return `- ${r.repo ?? s.name}${r.version ? `, version ${r.version}` : ''}, on ${new Date(r.ts).toISOString().slice(0, 10)}: ${n('fix')} past fixes that look like security or crash fixes, ${n('unmerged')} only in other branches${r.online === 'yes' ? `, ${n('issue') + n('pull')} reports and pull requests, ${n('advisory')} advisories` : '. Reports and advisories were not looked up'}.`; }),
+    ...notes.map((n) => `- ${clean(n.topic)}: ${clean(n.learned)} (${clean(n.from)}, ${new Date(n.ts).toISOString().slice(0, 10)}) What it changed: ${clean(n.changes)}`), ''];
 }
 
 /** Which parts of the code were researched, how far each got, and what nobody looked at. */
@@ -140,7 +150,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
   const day = new Date().toISOString().slice(0, 10);
   const unproven = ids ? { count: 0, lines: [] } : unprovenOf(e);
   const out: string[] = [`# Security test report${e.project ? `: ${e.project.name}` : ''}`, '', `Date: ${day}  `, ...(scope === 'not set' && code.length ? [`Source code: ${code.map((x) => x.name).join(', ')}  `] : [`In scope: ${scope}  `]), `Findings: ${all.length}${ids ? '' : ' confirmed'}${unproven.count ? `, ${unproven.count} not confirmed` : ''}`, ''];
-  if (!all.length) return [...out, 'No confirmed findings.', '', ...unproven.lines, ...(ids ? [] : [...coveredOf(e), ...researchedOf(e)])].join('\n');
+  if (!all.length) return [...out, 'No confirmed findings.', '', ...unproven.lines, ...(ids ? [] : [...coveredOf(e), ...researchedOf(e), ...lookedUpOf(e)])].join('\n');
   out.push('| # | Severity | Finding | How it was confirmed |', '|---|---|---|---|');
   for (const f of all) out.push(`| ${f.id} | ${cap(severityOf(f))} | ${f.title.replace(/\|/g, '\\|')} | ${f.status !== 'confirmed' ? 'Not confirmed' : f.kind === 'by-hand' || f.kind === 'crash' ? 'By the tester' : 'By a fixed proof rule'} |`);
   out.push('');
@@ -163,7 +173,7 @@ export function reportOf(e: Engine, ids?: number[]): string {
     if (last) out.push(`Retested ${new Date(last.ts).toISOString().slice(0, 16).replace('T', ' ')} UTC: ${last.result}. ${last.why}`, '');
   }
   out.push(...unproven.lines);
-  if (!ids) out.push(...coveredOf(e), ...researchedOf(e));
+  if (!ids) out.push(...coveredOf(e), ...researchedOf(e), ...lookedUpOf(e));
   out.push(...buildsOf(e, all));
   out.push('---', 'Sessions and other secrets are left out of the commands above. Made with Delicti.', '');
   return out.join('\n');

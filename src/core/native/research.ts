@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { Engine } from '../engine.js';
+import type { Note } from '../steer.js';
 import { briefOf, gradeRun, PROGRAM_RULES, type Grade } from './workshop.js';
 import { maybeKnown, reconOf } from '../recon.js';
 import { codeFiles, inside, type SourceRoot } from '../source.js';
@@ -20,6 +21,8 @@ export const RESEARCH_GUIDE = `Researching C and C++ code is a loop: read, run, 
 5. End the round with research_end: what you read, what you learned, and what was not tried. Be exact, because this is what the next person or agent starts from. "20 minutes, never got past the checksum" is useful. "No bugs" is not.
 6. Then choose: dig again with a new question, branch with research_add and \`fromId\` when you noticed something next to it, or close the area with \`close\` and move on. Close an area when you can say why more work there is not worth it.
 7. When an area gives you nothing, go to the next one, and come back when you learned something that changes it. research_map lists areas worth another look, with why.
+
+After each step ask task_next what to go on with, and tell the tester in one or two plain sentences what the step showed, also when you work alone. When you meet a format, a protocol or a kind of bug you have not worked on here, notes_plan says what to find out online. Do it before you plan the test, use your own web search, and keep what changes your plan with notes_add.
 
 When a crash reproduces, read the code at the crash. Say with findings_setOpinion how outside input reaches it, whether the test program broke a rule of the library, and what would fix it, and give the severity you would. Then look for the same mistake elsewhere and branch into it. You never confirm a crash: the tester does.
 A known crash stops the fuzzer from getting further. Correct it in a copy of the file under /src, build a program from the copy next to the normal one, and go on with that. When crashes have one cause, put them under one finding with native_sameCause, and name the program that holds the fix. A crash seen only in the copy still has to be replayed on the code as it is.
@@ -231,7 +234,7 @@ export function registerResearch(e: Engine) {
   e.define({
     name: 'research.brief', tool: 'agent', effect: 'read', hidden: none, schema: z.object({ id: z.number().int().describe('The area.') }),
     description: 'Everything needed to write a good test program for an area, gathered from the source: the function, how outside input gets to it, how the project itself calls it, what to set up and free, its types, example inputs, what is known about it, what to watch out for here, and a build recipe to start from. Read it before you write the program.',
-    run: (e, p) => { const a = areaOf(p.id); return { result: briefOf(e, sourceOf(a.source), a) }; },
+    run: (e, p) => { const a = areaOf(p.id); const learned = e.store.kvGet<Note[]>('notes', []).filter((n) => n.leadId === p.id).map((n) => ({ learned: n.learned, changes: n.changes, from: n.from })); return { result: { ...briefOf(e, sourceOf(a.source), a), learned } }; },
   });
   e.define({
     name: 'research.dig', tool: 'agent', effect: 'draft', hidden: none,

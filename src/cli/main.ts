@@ -67,6 +67,13 @@ Before you read the code
       --find <text>      everything that names a function or a word      --again   gather anew
       --offline          look nothing up online, from now on
 
+Stay in touch
+  next                   two to four things to go on with, best first, and why
+  lookup finding|area <id>, or lookup "<topic>"     what to find out online, and what to search for
+  note "<what you learned>" --topic <text> --from <address> --changes "<what you do differently>"
+                         keep it with the project     --area <id>  --finding <id>      note alone lists them
+  said                   what the person watching told you
+
 Everything else
   guide                  how to test with Delicti. Agents: read this first
       guide ai           the part on AI assistants and WebSockets
@@ -77,6 +84,8 @@ Everything else
   app                    open the desktop app on these projects
 
 For a person, in a terminal of their own
+  watch                  follow the work live, and type to steer it
+  steer "<text>"         tell the agent something once. It gets it with its next step
   approve <address> [--days 1]      allow a target that is not on this computer
       --ci               print an approval for CI instead
   approve request <id>   let one waiting request through      approve requests <number>   raise the request limit
@@ -135,6 +144,7 @@ async function confirm(what: string, word: string): Promise<void> {
 }
 
 const c = new Client(home());
+const SAID = 'FROM THE PERSON WATCHING (check with: said). Do this first:';
 const findingLine = (f: any) => `  ${String(f.id).padStart(3)}  ${f.status === 'confirmed' ? 'confirmed   ' : 'needs review'}  ${f.title}`;
 
 async function status() {
@@ -148,13 +158,13 @@ async function status() {
   const recent = (Array.isArray(last) ? last : last.requests ?? last.rows ?? []) as any[];
   if (recent.length === 3 && recent.every((r) => r.status === null)) say('The last 3 requests got no answer: the target may have stopped.');
   if (!i.scope.length) {
-    if (cov.left.length) say(`Left to do: ${cov.left.join(', ')}. See: research`);
-    else say(`There is only code here, and nothing to send requests to. ${need<any>(await c.call('research_map')).areas.length ? 'Nothing is left on the list. See: research' : 'Begin with: guide code'}`);
+    say(cov.left.length ? `Left to do: ${cov.left.join(', ')}. See: research` : 'There is only code here, and nothing to send requests to.');
   }
   else if (!cov.total && !cov.left.length) say('Nothing was sent yet. Begin with: send GET /');
   else say(cov.left.length ? `Left to do: ${cov.left.join(', ')}. See: coverage` : 'Nothing is left on the list of checks.');
   const wait = need<any[]>(await c.call('approvals_list', { status: 'pending' }));
   if (wait.length) say(`Waiting for a person: ${wait.map((a) => `request ${a.id} (${a.why})`).join('; ')}`);
+  await offer();
 }
 
 async function coverage(all: boolean) {
@@ -252,7 +262,7 @@ async function argsOf(rest: string[]): Promise<Record<string, unknown>> {
 const GUIDE = () => `You are using Delicti from a terminal. Commands start with: ${launcher()}
 The text below names tools, such as leads_add. Use any of them with: call leads_add title="Orders" endpoint=/api/orders/{id} reason="..."
 The commands start, send, user, access-test, coverage, findings and report cover the usual work. Run "tools" for the list and "tools <name>" for parameters.
-Where the text says access_run, access-test does it. sender_request is send, access_adoptSession is user, findings_report is report.
+Where the text says access_run, access-test does it. sender_request is send, access_adoptSession is user, findings_report is report, recon_run is recon, task_next is next, notes_plan is lookup, notes_add is note. What the person watching says comes at the end of a command's output.
 A form sign-in is sent with --data, a JSON one with --json. Give both the body in a file, as --data @file, so that passwords stay out of the command.
 Examples:
   call findings_proveReflection requestId=12 leadId=3 reason="..."
@@ -267,7 +277,7 @@ If a command ends with exit code 3, a person has to act: tell them exactly what 
 ${INSTRUCTIONS.split('\n').filter((l) => !ONLY_AI.test(l)).join('\n')}
 - If the app has an AI assistant or uses WebSockets, also read: ${launcher()} guide ai`;
 const CODE_GUIDE = () => `You are using Delicti from a terminal. Commands start with: ${launcher()}
-The text below names tools. In the terminal: research_map and research_show are "research [area]", research_add is "area" and "branch", research_dig is "dig", research_end is "end", research_looked is "looked", research_brief is "brief", native_build is "build", native_fuzz and native_fuzzing are "fuzz", native_replay is "replay". Pass the area with --area <id>. Use any other tool with: call <tool> name=value reason="..."
+The text below names tools. In the terminal: research_map and research_show are "research [area]", research_add is "area" and "branch", research_dig is "dig", research_end is "end", research_looked is "looked", research_brief is "brief", task_next is "next", notes_plan is "lookup", notes_add is "note", native_build is "build", native_fuzz and native_fuzzing are "fuzz", native_replay is "replay". Pass the area with --area <id>. Use any other tool with: call <tool> name=value reason="..."
 An example round:
   area "Length of a name record" --at src/tinymsg.c:read_name --reach "tinymsg_parse gets the raw message" --priority high
   dig 1 "Is the length checked before the copy?"
@@ -387,6 +397,34 @@ async function addArea(title: string | undefined, args: { at?: string; reach?: s
 }
 const AREA = { at: { type: 'string' }, reach: { type: 'string' }, priority: { type: 'string' }, note: { type: 'string' }, source: { type: 'string' } } as const;
 
+/** What to go on with, after a step. */
+async function offer() {
+  const { moves, commands } = need(await c.call('task_next'));
+  say(`\nWhat next? The first is what Delicti would do.\n${moves.map((m: any, i: number) => `  ${i + 1}. ${m.what}\n     ${m.why}\n     ${commands[i]}`).join('\n')}`);
+}
+const clock = (ts: number) => new Date(ts).toLocaleTimeString('sv').slice(0, 5);
+/** Follows the work in plain lines, for a person next to an agent. What they type goes to the agent. */
+async function watch() {
+  const live = !!process.stdin.isTTY && !!process.stdout.isTTY;
+  let at = 0, said = '', told = Date.now(), seen: Set<number> | null = null, down = false;
+  const show = (f: any) => {
+    for (const l of f.lines) { say(`${clock(l.ts)}  ${plain(l.text)}${l.detail && l.detail !== l.text ? `\n       ${plain(String(l.detail)).replace(/\s+/g, ' ').slice(0, 200)}` : ''}`); told = Date.now(); }
+    for (const x of f.findings) if (seen && !seen.has(x.id)) say(`${clock(Date.now())}  FOUND ${x.id}, ${x.status === 'confirmed' ? 'confirmed' : 'needs review'}: ${plain(x.title)}`);
+    seen = new Set(f.findings.map((x: any) => x.id)); at = f.last;
+    const now = [...f.running.map((r: any) => `${r.program}: ${r.stats ? `${r.stats.runs.toLocaleString('en')} inputs, ${r.stats.reached} places reached, ${r.stats.crashes} crashing` : 'starting'}`), ...f.building.map((b: number) => `build ${b} is going on`)].join('; ');
+    // Never silent for long, and never the same line twice in a row.
+    if (now && now !== said && Date.now() - told > 15_000) { say(`${clock(Date.now())}  ${now}`); said = now; told = Date.now(); }
+  };
+  show(await c.control('feed', {}));
+  if (!live) return;
+  say('\nWatching. Type something and press Enter to tell the agent. It gets it with its next step. Ctrl+C ends only this view.\n');
+  createInterface({ input: process.stdin }).on('line', (l) => { if (l.trim()) c.control('steer', { text: l.trim() }).then(() => say('       Passed on.'), (err) => say(`       ${(err as Error).message}`)); });
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 1500));
+    try { show(await c.control('feed', { after: at })); down = false; } catch { if (!down) say('Delicti is not running now. This goes on when it is started again.'); down = true; }
+  }
+}
+
 const itemLine = (i: any) => `  ${i.ref.padEnd(16)} ${i.date}  ${i.state}: ${i.title}${i.places.length ? `\n${' '.repeat(19)}${i.places.slice(0, 3).join(', ')}` : ''}`;
 async function recon(args: string[]) {
   const { values: v, positionals: [ref] } = parse(args, { find: { type: 'string' }, again: { type: 'boolean' }, offline: { type: 'boolean' }, source: { type: 'string' } });
@@ -398,7 +436,7 @@ async function recon(args: string[]) {
     say(`${r.ref}, ${r.kind}, ${r.date}, ${r.state}\n${r.title}${r.url ? `\n${r.url}` : ''}${r.places.length ? `\nIn the code: ${r.places.join(', ')}` : ''}${r.text ? `\n\n${r.text}` : ''}${r.change ? `\n\n${r.change}` : ''}\n\n(${r.about})`);
     return;
   }
-  let r = v.again || v.offline ? null : await c.call('recon_show', of).then((x) => (x.status === 'ok' ? (x.result as any) : null), () => null);
+  let r = v.again || v.offline ? null : await c.call('recon_show', of).then((x) => (x.status === 'ok' && (x.result as any).gathered ? (x.result as any) : null), () => null);
   if (!r) { say('Reading the history and looking for known problems...'); r = need(await c.call('recon_run', { ...of, reason: 'What is already known about this project' })); }
   say(`${r.project ?? r.source}${r.version ? `, version ${r.version}` : ''}. ${r.commits} commits read.${r.online === 'yes' ? ' Looked up on GitHub and OSV, by the public name of the project.' : ''}`);
   for (const n of r.notes) say(`Note: ${n}`);
@@ -407,7 +445,8 @@ async function recon(args: string[]) {
   if (r.advisories.length) say(`\nAdvisories\n${r.advisories.map(itemLine).join('\n')}`);
   if (r.stillOpen.length) say(`\nReported or fixed elsewhere, and maybe still in this version\n${r.stillOpen.map(itemLine).join('\n')}`);
   if (r.lookHere.length) say(`\nWhere past trouble points, best first\n${r.lookHere.map((p: any, n: number) => `  ${String(n + 1).padStart(2)}. ${p.file}${p.fn ? `:${p.fn}` : ''}\n${p.why.map((w: string) => `        ${w}`).join('\n')}`).join('\n')}`);
-  say(`\nNext, one of these:\n  recon <ref>            read a fix or a report, then check the code: is the fix complete, and is the same mistake next to it?\n  recon --find <name>    everything known about one function${r.lookHere[0] ? `\n  area "<question>" --at ${r.lookHere[0].file}${r.lookHere[0].fn ? `:${r.lookHere[0].fn}` : ''}    (C and C++) make it an area to research` : ''}`);
+  say('\nRead one with: recon <ref>. Everything about a function: recon --find <name>. Is the fix complete, and is the same mistake next to it?');
+  await offer();
 }
 
 const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> = {
@@ -432,6 +471,30 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
   },
   status,
   recon,
+  next: offer,
+  watch,
+  async steer(args) {
+    const text = args.join(' ').trim();
+    if (!text) throw new UsageError('steer "<what the agent should do or know>"');
+    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new NeedsPerson('This is for a person, in a terminal of their own. An agent says what it thinks with opinion, end or note.');
+    await c.control('steer', { text });
+    say('Passed on. The agent gets it with its next step.');
+  },
+  async said() { const l = need<any[]>(await c.call('task_said')); say(l.length ? l.map((s) => `${new Date(s.on).toLocaleString('sv').slice(0, 16)}  ${s.said}`).join('\n') : 'The person has said nothing here so far.'); },
+  async lookup(args) {
+    const [kind, id] = args, n = /^\d+$/.test(id ?? '') ? Number(id) : null;
+    if (!kind) throw new UsageError('lookup finding <id>, lookup area <id>, or lookup "<format, protocol or kind of problem>"');
+    const r = need(await c.call('notes_plan', kind === 'finding' && n ? { findingId: n } : ['area', 'lead'].includes(kind) && n ? { leadId: n } : { topic: args.join(' ') }));
+    say(`About ${r.about}\n\nFind out:\n${r.findOut.map((x: string) => `  - ${x}`).join('\n')}\n\nSearch for, with your own web search:\n${r.search.map((x: string) => `  ${x}`).join('\n')}\n\n${r.rules.replace('notes.add', 'the note command')}\n  note "<what you learned>" --topic "<topic>" --from <address> --changes "<what you do differently>"${kind === 'finding' && n ? ` --finding ${n}` : n ? ` --area ${n}` : ''}`);
+    if (r.already.length) say(`\nAlready noted:\n${r.already.map((x: any) => `  ${x.on}  ${x.learned} (${x.from})`).join('\n')}`);
+  },
+  async note(args) {
+    const { values: v, positionals: [text] } = parse(args, { topic: { type: 'string' }, from: { type: 'string' }, changes: { type: 'string' }, finding: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' } });
+    if (!text) { const l = need<any[]>(await c.call('notes_list')); say(l.length ? l.map((x) => `${new Date(x.ts).toISOString().slice(0, 10)}  ${x.topic}: ${x.learned}\n            from ${x.from}\n            changes: ${x.changes}`).join('\n') : 'Nothing was noted yet. See: lookup'); return; }
+    if (!v.topic || !v.from || !v.changes) throw new UsageError('note "<what you learned>" --topic "<topic>" --from <address> --changes "<what you do differently>" [--area <id>] [--finding <id>]');
+    const r = need(await c.call('notes_add', { topic: v.topic, from: v.from, learned: await value(text), changes: v.changes, ...forArea(v), ...(v.finding ? { findingId: int(v.finding, '--finding') } : {}), reason: `Learned about ${v.topic}` }));
+    say(`Note ${r.id} is kept with the project.`);
+  },
   async stop() { say((await c.stop()) ? 'Stopped. Run start to go on later.' : 'No test was open.'); },
   async scope(args) {
     const { positionals: [op, target] } = parse(args, {});
@@ -480,9 +543,11 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     const minutes = v.minutes ? Number(v.minutes) : 5;
     if (!(minutes >= 0.1 && minutes <= 60)) throw new UsageError('--minutes has to be from 0.1 to 60.');
     const { fuzzId, startingInputs } = need(await c.call('native_fuzz', { program, minutes, seeds: ((v.seeds ?? []) as string[]).map(unmangle), reason: v.reason ?? `Fuzz ${program}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v) }));
+    const shown = new Set<string>();
     say(`Fuzzing ${program} for ${minutes} minutes from ${plural(startingInputs, 'starting input')}. Run ${fuzzId}.`);
     for (;;) {
       const f = need(await c.call('native_fuzzing', { id: fuzzId, waitSeconds: 30 }));
+      for (const s of c.said) if (!shown.has(s)) { shown.add(s); say(`\n${SAID}\n  ${plain(s)}\n`); }
       if (f.stats) say(`  ${f.stats.seconds}s: ${f.stats.runs.toLocaleString('en')} inputs tried, ${f.stats.perSecond.toLocaleString('en')} a second, ${f.stats.reached} places reached, ${plural(f.stats.crashes, 'crash').replace(/crashs$/, 'crashes')}`);
       if (f.status === 'running') continue;
       say(`${f.log ? `${f.log}\n` : ''}\n${f.status === 'done' ? 'Done.' : 'Failed.'} ${f.why}`);
@@ -498,6 +563,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
         if (f.functions.never.length) say(`  Never ran: ${f.functions.never.slice(0, 12).join(', ')}${f.functions.total - f.functions.ran > 12 ? ` and ${f.functions.total - f.functions.ran - 12} more` : ''}`);
       }
       for (const x of f.crashes) say(`  crash ${x.id}  ${x.verdict}  ${x.type}${x.at ? ` in ${x.at.fn} (${x.at.file}:${x.at.line})` : ''}${x.findingId ? `, finding ${x.findingId}` : ''}`);
+      await offer();
       return f.status === 'done' ? 0 : 1;
     }
   },
@@ -507,6 +573,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     if (v.known && v['not-known']) throw new UsageError('Give --known or --not-known, not both.');
     need(await c.call('findings_setOpinion', { id: int(id, 'The finding number'), ...(text ? { opinion: await value(text) } : {}), ...(v.severity ? { severity: v.severity } : {}), ...(v.known ? { known: { state: 'public', where: v.known } } : v['not-known'] ? { known: { state: 'not-found', where: v['not-known'] } } : {}), reason: 'What I make of this finding' }));
     say(`Saved with finding ${id}. It stays an opinion: only proof or the tester changes the finding.`);
+    await offer();
   },
   async same(args) {
     const { values: v, positionals: [keep, ...rest] } = parse(args, { why: { type: 'string' }, fixed: { type: 'string' }, build: { type: 'string' }, crash: { type: 'string', multiple: true } });
@@ -526,6 +593,7 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     if (b.known.length) say(`\nAlready known here:\n  ${b.known.join('\n  ')}`);
     if (b.testProgramsInTheProject.length) say(`\nThe project has fuzz tests of its own: ${b.testProgramsInTheProject.join(', ')}`);
     if (b.startingInputs.length) say(`\nReal files to start from, with fuzz --seeds:\n  ${b.startingInputs.map((x: any) => `${x.folder}  ${plural(x.files, 'file')}, ${x.kinds.join(' ')}`).join('\n  ')}`);
+    if (b.learned.length) say(`\nLearned online for it:\n${b.learned.map((n: any) => `  ${n.learned} (${n.from})\n    so: ${n.changes}`).join('\n')}`);
     if (b.words) say(`\n${b.words}`);
     if (b.tips.length) say(`\nWatch out here:\n${b.tips.map((t: string) => `  - ${t}`).join('\n')}`);
     if (!v.out) { say(`\nTo start from a recipe and a test program that already fit this project: brief ${id} --out <folder>`); return; }
@@ -554,7 +622,9 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     if (!v.learned || !v.untried) throw new UsageError('end <area> --learned "<what it showed>" --untried "<what was not tried>" --read src/parser.c:40-90 [--close]');
     const r = need(await c.call('research_end', { id: int(id, 'The area number'), learned: await value(v.learned), untried: await value(v.untried), read: (v.read ?? []).flatMap((x) => x.split(',')).map((x) => x.trim()).filter(Boolean), close: !!v.close, reason: 'End the round' }));
     say(`Round ${r.round} on area ${r.area} is ended${r.state === 'closed' ? ', and the area is closed' : ''}. In all: ${ranLine(r.ran) || 'nothing was run'}. ${r.reached || r.crashedIn ? reachedLine(r.reached, r.crashedIn) : 'How much was reached is not measured yet'}.`);
+    if (r.note) say(r.note);
     if (r.again.length) say(`Worth another look: ${r.again.join('; ')}.`);
+    await offer();
   },
   async looked(args) {
     const { values: v, positionals } = parse(args, { note: { type: 'string' }, source: { type: 'string' } });
@@ -611,6 +681,7 @@ async function main(): Promise<number> {
   if (!Object.hasOwn(commands, name)) throw new UsageError(`There is no command "${name}". Run help for the list.`);
   if (name !== 'run' && args.includes('--help')) { say(HELP); return 0; }
   const code = await commands[name](args);
+  if (c.said.size) say(`\n${SAID}\n${[...c.said].map((s) => `  ${plain(s)}`).join('\n')}`);
   return typeof code === 'number' ? code : 0;
 }
 

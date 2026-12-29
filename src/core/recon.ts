@@ -250,6 +250,7 @@ export function registerRecon(e: Engine, get: Get = web) {
     description: 'What recon.run gathered: the overview, one item in full (a fix comes with its change), or everything that names a function or a word.',
     run: async (e, p) => {
       const s = sourceOf(p.source), r = reconOf(e, s.name);
+      if (!r && !p.ref && !p.text) return { result: { gathered: null, note: 'Nothing was gathered yet. Use recon.run first.' } };
       if (!r) throw new Error('Nothing was gathered yet. Use recon.run first.');
       if (p.text) { const q = p.text.toLowerCase(); return { result: { matches: r.items.filter((i) => `${i.ref}\n${i.title}\n${i.text}\n${i.places.map((x) => `${x.file} ${x.fn}`).join('\n')}`.toLowerCase().includes(q)).slice(0, 40).map(view), about } }; }
       if (!p.ref) return { result: summary(s, r) };

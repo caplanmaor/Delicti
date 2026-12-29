@@ -1,3 +1,4 @@
+import { feed } from '../core/steer.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Callbacks } from '../core/aiPack.js';
@@ -88,6 +89,8 @@ export async function startDaemon(dataDir: string, onStop: () => void, idleMs = 
     async depth(p: { depth: string }) { await tester('task.setDepth', { depth: p.depth }); return info(); },
     // The command asks the person to type before it sends any of these.
     async limit(p: { maxRequests: number }) { await tester('task.setLimits', { ...engine.task.limits!, maxRequests: p.maxRequests }); return engine.task; },
+    async steer(p: { text: string }) { return tester('task.steer', { text: p.text }); },
+    feed: (p: { after?: number }) => feed(engine, Number(p.after) || 0),
     async lookups() { await tester('recon.setOnline', { on: true }); return info(); },
     async changeOthers(p: { on: boolean }) { await tester('task.setChangeOthers', { on: p.on }); return {}; },
     async splitCrash(p: { crashId: number }) { await tester('native.split', p); return {}; },

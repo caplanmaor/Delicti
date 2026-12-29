@@ -10,7 +10,7 @@ Use the command line. It needs no window, no browser and no API key.
 2. `npx @caplanmaor/delicti guide`, and read all of it before you send anything. It explains how to test and what counts as proof.
 3. `npx @caplanmaor/delicti start http://localhost:<port>`. The app has to be running already.
 4. Test. `help` lists the commands, `tools` lists everything else you can `call`.
-   For C or C++ code instead of a running app: `start --source <folder>`, then read `guide code`.
+   For C or C++ code instead of a running app: `start --source <folder or GitHub link>`, then read `guide code`. With source code, begin with `recon`. `next` says what to go on with after each step.
 5. Before you finish, run `coverage` and make the checks it lists. Then `report --out <file>`, and `stop`.
 
 Rules that are not yours to change:

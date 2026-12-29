@@ -16,6 +16,7 @@ import { registerMoreActions } from './actions2.js';
 import { registerAgentTools } from './actions3.js';
 import { registerReportActions } from './report.js';
 import { registerAiPack } from './aiPack.js';
+import { registerSteer } from './steer.js';
 import { registerRecon } from './recon.js';
 import { nativeLimitsOf, registerNative } from './native/actions.js';
 import type { NativeLimits, Sandbox } from './native/sandbox.js';
@@ -98,6 +99,7 @@ export class Engine extends EventEmitter {
     registerAiPack(this);
     registerNative(this);
     registerRecon(this);
+    registerSteer(this);
   }
 
   /** Closes the open project and opens another. Work in flight is stopped first; nothing carries over. */

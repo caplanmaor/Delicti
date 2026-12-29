@@ -52,6 +52,9 @@ delicti end 1 --learned "Never got past the header" --untried "Valid checksums" 
 delicti research
 ```
 
+- `recon` comes first. It reads the project's history for past security and crash fixes, looks for fixes that are only in other branches, and for a public GitHub project gathers its open reports, advisories and CVEs. It names the places in the code they point to. `recon "#199"` shows one in full. Only the public name of the project is sent, to GitHub and OSV, and `recon --offline` turns that off.
+- `brief 1 --out work` gathers what a good test program for the area needs: the function, who calls it, how the project's own examples use it, what to set up and free, real example inputs, and what is already known there. It writes a recipe and a test program to start from.
+- After each `fuzz`, Delicti judges the test program by what it measured: whether it reached the real function, how fast it is, and whether the same input always does the same. It shows the check in the code that stopped the inputs.
 - `area` adds a place worth testing, and `branch <area>` adds one next to it that you noticed on the way.
 - `dig` starts a round: one question on one area. It works on a closed area too, and shows what earlier rounds learned and left untried.
 - `end` closes the round. Delicti adds what ran and how much of the function was reached, from its own records.
@@ -106,3 +109,19 @@ Exit code 0 means the test finished and proved nothing at or above `--fail-on`. 
 The report quotes parts of the target's responses. Don't upload it from a public repository.
 
 To test a deployed site from CI, run `delicti approve https://staging.example.com --ci --days 30` on your own computer and save what it prints as the secret `DELICTI_APPROVAL`. It is valid for that one address until it runs out.
+
+## Following and steering the work
+
+An agent can work on its own, and you can still see and change what it does.
+
+```
+delicti watch
+```
+
+Run this in a second terminal. It shows each step in plain words as it happens. Type a line and press Enter, and the agent gets it with its next step. `delicti steer "look at the login first"` does the same once.
+
+`delicti next` offers two to four things to go on with, best first, each with why. They come from what was done and measured, and most commands end with them. Tell your agent which one you want, or let it take the first.
+
+`delicti lookup finding 1` says what is worth finding out online about a finding, an area or a topic, and what to search for. Your agent searches with its own tools, and `note` keeps what it learned, with the address and what it changed. Nothing about a project that is not public goes into a search.
+
+`delicti start --source https://github.com/owner/project` gets the code and its history, so a link is enough to begin.

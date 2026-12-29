@@ -1,6 +1,6 @@
 ---
 name: delicti
-description: Test a running web app or API for security problems with Delicti, such as one user reaching another user's data, cross-site scripting, exposed files and server-side requests. Use when asked to security test, pentest or find vulnerabilities in an app the user owns or may test, or when Delicti is mentioned.
+description: Test a running web app or API for security problems with Delicti, such as one user reaching another user's data, cross-site scripting, exposed files and server-side requests. Use when asked to security test, pentest or find vulnerabilities in an app the user owns or may test, or when Delicti is mentioned. Also for memory errors in C and C++ code.
 ---
 
 # Test an app with Delicti
@@ -11,11 +11,13 @@ Run it with `npx @caplanmaor/delicti`, written `delicti` below. In a clone of th
 
 1. `delicti start http://localhost:<port>`. Add `--source <folder>` if you have the target's code. If it ends with exit code 3, show the person what it printed and wait.
 2. `delicti guide`. Read all of it: it is the method, and the rest of this page is only the outline.
-3. Look around: `delicti send GET /`, then follow the links, scripts and forms you find.
-4. Sign in both test accounts with `delicti send POST /login --json @file`, then make each a test user: `delicti user alice --from <request id> --marker alice@example.com`. The marker is something only they own.
-5. For each idea, add a lead: `delicti call leads_add title="..." endpoint=/api/orders/{id} reason="..."`. Send with `--lead <id>`.
-6. Can one user reach the other's data? `delicti access-test <request ids> --owner alice --other bob --lead <id>`. Add `--unsafe` for changes to records you created in this test.
-7. After every finding, and before you finish: `delicti coverage`. Make the checks it lists, starting with the ones next to a finding.
-8. `delicti report --out security-report.md`, then `delicti stop`.
+3. With source code: `delicti recon`. It shows past fixes, open reports and advisories, and where in the code they point. Read the best ones and check whether the fix is complete.
+   After each step, `delicti next` offers what to go on with. Tell the person in a sentence or two what the step showed, and offer them the choices.
+4. Look around: `delicti send GET /`, then follow the links, scripts and forms you find.
+5. Sign in both test accounts with `delicti send POST /login --json @file`, then make each a test user: `delicti user alice --from <request id> --marker alice@example.com`. The marker is something only they own.
+6. For each idea, add a lead: `delicti call leads_add title="..." endpoint=/api/orders/{id} reason="..."`. Send with `--lead <id>`.
+7. Can one user reach the other's data? `delicti access-test <request ids> --owner alice --other bob --lead <id>`. Add `--unsafe` for changes to records you created in this test.
+8. After every finding, and before you finish: `delicti coverage`. Make the checks it lists, starting with the ones next to a finding.
+9. `delicti report --out security-report.md`, then `delicti stop`.
 
 When you report, separate what `delicti findings` lists as confirmed from what you only suspect, and say what was not checked.

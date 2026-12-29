@@ -36,7 +36,13 @@ export class Client {
     return r.result;
   }
   async tools(): Promise<{ name: string; description: string; inputSchema: any; annotations: { readOnlyHint: boolean } }[]> { return (await this.rpc('tools/list', {})).tools; }
-  async call(name: string, args: Record<string, unknown> = {}): Promise<ActionResult> { return JSON.parse((await this.rpc('tools/call', { name, arguments: args })).content[0].text); }
+  /** What the person watching said, for whoever runs this command. */
+  readonly said = new Set<string>();
+  async call(name: string, args: Record<string, unknown> = {}): Promise<ActionResult> {
+    const r = JSON.parse((await this.rpc('tools/call', { name, arguments: args })).content[0].text) as ActionResult & { fromTester?: { said: string }[] };
+    for (const s of r.fromTester ?? []) this.said.add(s.said);
+    return r;
+  }
 
   async running(): Promise<any | null> {
     if (!this.read()) return null;
