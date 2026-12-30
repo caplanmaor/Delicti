@@ -9,7 +9,8 @@ import { signInUser } from './actions3.js';
 import { CHECKS, coverageOf, unfinishedWork, type Check } from './coverage.js';
 import { CFLAGS } from './native/sandbox.js';
 import { areasOf, filesOf, lines } from './native/research.js';
-import type { AgentView, SameCause, Shown } from './native/actions.js';
+import { wholeScript, type AgentView, type SameCause, type Shown } from './native/actions.js';
+import { LIVE, LIVE_FILE } from './native/live.js';
 import { rate, SEVERITIES, severityOf, type Severity } from './severity.js';
 import { readable } from './zip.js';
 import { ideasOf } from './ideas.js';
@@ -91,7 +92,7 @@ function researchedOf(e: Engine): string[] {
     '| Area | Where | Rounds | What ran | Reached | State |', '|---|---|---|---|---|---|',
     ...areas.map((a) => `| ${clean(a.title)} | \`${clean(a.file + (a.fn ? `:${a.fn}` : ''))}\` | ${a.rounds} | ${ran(a)} | ${a.reached?.covered ? `${a.reached.covered} of ${a.reached.total} parts${a.reached.copy ? ', in a changed copy' : ''}` : a.crashedIn ? `By crash ${a.crashedIn}, how much is not measured` : a.reached && !a.ran.crashes ? `${a.reached.covered} of ${a.reached.total} parts` : 'Not measured'} | ${state(a)}${a.state === 'closed' && !a.findings.length && a.tested !== 'sound' ? (a.tested ? ', without a sound test program' : ', by reading only') : ''}${a.findings.length ? `, finding ${a.findings.map((f) => f.id).join(', ')}` : ''} |`), '',
     ...areas.filter((a) => a.untried && !/^(nothing|none)\.?$/i.test(a.untried)).map((a) => `- **${clean(a.title)}**, not tried: ${clean(a.untried!)}${a.reached?.covered && a.reached.unreached.length ? ` Not reached: ${lines(a.reached.unreached)}.` : ''}`),
-    '', files.left.length ? `${files.left.length} of ${files.total} source files were not looked at: ${files.left.slice(0, 40).map((f) => `\`${f.file.replace(/`/g, '')}\``).join(', ')}${files.left.length > 40 ? ` and ${files.left.length - 40} more` : ''}.` : `Every source file (${files.total}) was looked at, or set aside with a reason.`, ''];
+    '', files.left.length ? `For ${files.left.length} of ${files.total} source files nothing was written down, which does not say whether they were read: ${files.left.slice(0, 40).map((f) => `\`${f.file.replace(/`/g, '')}\``).join(', ')}${files.left.length > 40 ? ` and ${files.left.length - 40} more` : ''}.` : `Every source file (${files.total}) has notes, or was set aside with a reason.`, ''];
 }
 
 /** What was suspected, and how each test came out. An open one is work that is left. */
@@ -127,28 +128,36 @@ const crashOf = (e: Engine, f: Finding) => e.store.getCrash((f.evidence as { cra
 function crashSteps(e: Engine, f: Finding): string[] {
   const c = crashOf(e, f), b = c && e.store.getBuild(c.buildId);
   if (!c || !b) return [];
+  const by = f.evidence as Partial<Shown> & { normalBuild?: { says: string } }, also = by.normalBuild ? [by.normalBuild.says, ''] : [];
+  if (by.script) return [...scriptSteps({ buildId: b.id, files: by.files ?? [], script: by.script }), '### The crash', '', ...fence(c.trace), ...also];
   const prog = b.recipe.programs.find((p) => p.name === c.program), input = e.store.crashInput(c.id);
   return ['### Steps to reproduce', '', `1. Build the test programs as in "Build ${b.id}" below.`, `2. Save the input (${input.length} bytes, SHA-256 \`${createHash('sha256').update(input).digest('hex')}\`)`, '',
     ...(input.length <= 3000 ? fence(`echo '${input.toString('base64')}' | base64 -d > input`, 'sh') : [`It is too large to print here. It is kept with crash ${c.id}.`, '']),
-    '3. Run it', '', ...fence(`${prog?.path ?? c.program} ${(prog?.args ?? ['{input}']).map((a) => a.replaceAll('{input}', 'input')).join(' ')}`, 'sh'), '### The crash', '', ...fence(c.trace)];
+    '3. Run it', '', ...fence(`${prog?.path ?? c.program} ${(prog?.args ?? ['{input}']).map((a) => a.replaceAll('{input}', 'input')).join(' ')}`, 'sh'), '### The crash', '', ...fence(c.trace), ...also];
 }
 
 /** What a script showed, with the script itself, so that somebody else can run it. */
 function shownSteps(f: Finding): string[] {
   const x = f.evidence as Shown;
+  return [...scriptSteps(x), 'With `DELICTI_CONTROL=1` it leaves out the attack.', '', '### What it printed', '', ...fence(x.trace), '### What the control printed', '', ...fence(x.control)];
+}
+const usesLive = (x: { files: Shown['files']; script: string }) => x.script.includes('delicti_live') || x.files.some((f) => Buffer.from(f.base64, 'base64').includes('delicti_live'));
+function scriptSteps(x: Pick<Shown, 'buildId' | 'files' | 'script'>): string[] {
   return ['### Steps to reproduce', '', `1. Build the source as in "Build ${x.buildId}" below.`, ...(x.files.length ? [`2. Put ${x.files.length > 1 ? 'these files' : 'this file'} next to the script`, '', ...x.files.flatMap((file) => { const data = Buffer.from(file.base64, 'base64'), text = data.toString('utf8'); return data.length <= 20_000 && !text.includes('\ufffd') && !text.includes('\0') ? [`\`${file.name}\``, '', ...fence(text)] : data.length <= 3000 ? fence(`echo '${file.base64}' | base64 -d > ${file.name}`, 'sh') : [`\`${file.name}\` is too large to print here (${data.length} bytes, SHA-256 \`${createHash('sha256').update(data).digest('hex')}\`). It is kept with the finding.`, '']; })] : []),
-    `${x.files.length ? 3 : 2}. Run the script with bash. With \`DELICTI_CONTROL=1\` it leaves out the attack.`, '', ...fence(x.script, 'sh'), '### What it printed', '', ...fence(x.trace), '### What the control printed', '', ...fence(x.control)];
+    `${x.files.length ? 3 : 2}. Run the script with bash${usesLive(x) ? `, with \`${LIVE_FILE}\` from the end of this report next to it` : ''}.`, '', ...fence(x.script, 'sh')];
 }
 
 /** Everything needed to build the test programs again without Delicti, once for each build a finding needs. */
 function buildsOf(e: Engine, all: Finding[]): string[] {
   const builds = [...new Set(all.flatMap((f) => (f.kind === 'crash' ? crashOf(e, f)?.buildId ?? [] : f.kind === 'shown' ? (f.evidence as Shown).buildId : [])))].map((id) => e.store.getBuild(id)).filter((b) => !!b);
-  return builds.flatMap((b) => {
+  const live = all.some((f) => (f.evidence as Partial<Shown>)?.script && usesLive(f.evidence as Shown)) ? [`## ${LIVE_FILE}`, '', 'Delicti\'s own module, which starts the server and plays sessions.', '', ...fence(LIVE, 'python')] : [];
+  return [...builds.flatMap((b) => {
     const files = Object.entries(b.recipe.files);
     return [`## Build ${b.id}`, '', `Built from \`${b.source}\` on Ubuntu 24.04 with clang, in \`/src\`, with \`CC=clang\`, \`CFLAGS="${CFLAGS}"\` and \`FUZZER="-fsanitize=address,fuzzer"\`.`, '',
       files.length ? `1. Add ${files.length > 1 ? 'these files' : 'this file'}. Nothing else was added, and any change to the project is in the build script.` : '1. Nothing was added to the project. Any change to it is in the build script.', '',
-      ...files.flatMap(([name, text]) => [`\`/delicti/${name}\``, '', ...fence(text, /\.py$/.test(name) ? 'python' : /\.sh$/.test(name) ? 'sh' : 'c')]), '2. Build it', '', ...fence(b.recipe.script, 'sh')];
-  });
+      ...files.flatMap(([name, text]) => [`\`/delicti/${name}\``, '', ...fence(text, /\.py$/.test(name) ? 'python' : /\.sh$/.test(name) ? 'sh' : 'c')]), '2. Build it', '', ...fence(wholeScript(b.recipe.before ?? [], b.recipe.script), 'sh'),
+      ...(/\bplain\b/.test(wholeScript(b.recipe.before ?? [], b.recipe.script)) ? ['`plain <command>` runs a command in `/plain`, a second copy of the source, with `CC=gcc`, `CXX=g++` and `CFLAGS="-g -O2"`.', ''] : [])];
+  }), ...live];
 }
 
 /** What the agent says about a finding. Kept apart from what was proved. */

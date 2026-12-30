@@ -23,4 +23,6 @@ Run it with `npx @caplanmaor/delicti`, written `delicti` below. In a clone of th
 8. After every finding, and before you finish: `delicti coverage`. Make the checks it lists, starting with the ones next to a finding.
 9. `delicti report --out security-report.md`, then `delicti stop`.
 
+For C or C++ code instead of a running app, `delicti start --source <folder>` and `delicti guide code` replace steps 3 to 8.
+
 When you report, separate what `delicti findings` lists as confirmed from what you only suspect, and say what was not checked.

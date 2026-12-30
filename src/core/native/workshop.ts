@@ -261,6 +261,18 @@ export function gradeRun(e: Engine, f: NativeFuzz, ran = e.store.reachedBy(f.sou
 export function gradeOf(f: NativeFuzz, o: { build: NativeBuild | null; fn: string | null; reached: { covered: number; total: number } | null; measured: boolean; crashes: NativeCrash[] }): Grade {
   const bad: string[] = [], weak: string[] = [], good: string[] = [], s = f.stats, what = o.fn ? last(o.fn) : 'the file';
   if (f.status !== 'done' || !s) return { verdict: 'broken', mend: [`It never ran: ${f.why.split('\n')[0]}`], good };
+  if (f.program?.startsWith('live:')) {
+    const said = Object.keys(s.answers ?? {}), again = Object.entries(s.seen ?? {}).filter(([, n]) => n > 5);
+    if (s.runs >= 20 && said.length <= 1) bad.push(`Every step got the same answer${said.length ? `: ${said[0]}` : ''}. The sessions most likely stop at the door, or play returns nothing about the answer.`);
+    if (s.runs >= 20 && said.length > 1 && said.every((x) => /^\(/.test(x))) bad.push(`No step got a real answer: ${said.join(', ')}.`);
+    // A session that is a little wrong looks like a server that says nothing, and then nothing behind that step is tested.
+    const all = Object.values(s.answers ?? {}).reduce((a, n) => a + n, 0), silent = s.answers?.['(TimeoutError)'] ?? 0;
+    if (s.runs >= 20 && !bad.length && silent > all / 4 && !s.seen?.hang) weak.push(`${silent} of ${all} steps got no answer. Play the good session once without changes, and check that every step of it is answered.`);
+    if (again.length) weak.push(`${again.map(([k, n]) => `${k} came ${n} times`).join(', ')} and hides what lies behind it. Correct it in a copy of the source, search in that one, and name the unchanged program as real.`);
+    if (s.seconds >= 30 && s.perSecond < 1) weak.push('It plays less than one session a second. Look for waiting that could be shorter.');
+    if (!bad.length) good.push(`${s.runs.toLocaleString('en')} sessions, ${said.length} different answers`);
+    return { verdict: bad.length ? 'broken' : weak.length ? 'weak' : 'sound', mend: [...bad, ...weak], good };
+  }
   if (standsIn(o.build, o.fn)) bad.push(`It defines ${what} by itself, so the project's own ${what} was not tested. Remove that and link the real one.`);
   const own = o.crashes.filter((c) => c.verdict === 'test-program');
   if (own.length) bad.push(`It crashes in its own code (${own[0].type}). Mend that first.`);

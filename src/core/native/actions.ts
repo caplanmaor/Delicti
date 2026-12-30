@@ -8,8 +8,9 @@ import type { NativeBuild, NativeCrash } from '../store.js';
 import { actorLabel, BlockedError, type Actor } from '../types.js';
 import { original, reachedIn } from './copies.js';
 import { changedIn, judgeRuns, parseCrash, type Crash } from './crash.js';
-import { CFLAGS, DEFAULT_NATIVE_LIMITS, PACKAGE_HOSTS, type Measured, type NativeLimits, type Reached } from './sandbox.js';
+import { CFLAGS, DEFAULT_NATIVE_LIMITS, type FuzzStats, PACKAGE_HOSTS, type Measured, type NativeLimits, type Reached } from './sandbox.js';
 import type { Program, Recipe } from './recipe.js';
+import { LIVE, LIVE_FILE, LIVE_MARK, LIVE_SHOWN } from './live.js';
 import { SEVERITIES, type Severity } from '../severity.js';
 import { dictionaryFor, gradeRun } from './workshop.js';
 import { areasOf, closeArea, registerResearch, roundFor } from './research.js';
@@ -26,10 +27,33 @@ const TRIAGE_MINUTES = 6;
 /** What libFuzzer prints first. */
 const FUZZER_RAN = /^INFO: Seed: /m;
 
+/** The lines of a build log that say what went wrong first. The end of a log is most often only what followed from it. */
+export function errorsIn(log: string, max = 5): string[] {
+  const all = log.split('\n'), out: string[] = [];
+  for (let i = 0; i < all.length && out.length < max; i++) {
+    if (!/\berror\b\s*:|\bfatal( error)?\b\s*:|undefined (reference|symbol)|command not found|No such file or directory|cannot (find|open|execute)|No rule to make|multiple definition|unable to locate package|^E: |\bKilled\b|not found\.?$/i.test(all[i]) || /\b(warning|note)\b\s*:|^checking |ignored\)|-W?error|^\+? ?(rm|test) /i.test(all[i])) continue;
+    out.push(all.slice(i, i + 3).filter((l, n) => !n || /^\s/.test(l)).map((l) => l.slice(0, 400)).join('\n'));
+    i += 2;
+  }
+  return [...new Set(out)];
+}
+/** The scripts that led to a build, as one that makes it again from the source. One that failed is run the same way, and what it got done stays. */
+export function wholeScript(before: { script: string; ok: boolean }[], script: string): string {
+  if (!before.length) return script;
+  return `${before.map((b, i) => { const mark = `STEP_${i + 1}_${createHash('sha256').update(b.script).digest('hex').slice(0, 8)}`; return `bash -euo pipefail <(cat <<'${mark}'\n${b.script.trimEnd()}\n${mark}\n)${b.ok ? '' : ' || true  # it ended with an error, and the next step goes on from there'}\n`; }).join('')}${script}`;
+}
+/** A script that drives a server takes the place of a program. The colon keeps it apart from any real one. */
+const BY_SCRIPT = /^(live|script):/;
+const scriptFile = z.object({ name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,80}$/), base64: z.string().max(MAX_INPUT * 1.4) });
+type Files = { name: string; base64: string }[];
+/** Delicti's module for running servers goes next to every script that names it. */
+const withLive = (script: string, files: Files) => { const all = files.map((f) => ({ name: f.name, data: Buffer.from(f.base64, 'base64') })); return all.some((f) => f.name === LIVE_FILE) || !(script.includes('delicti_live') || all.some((f) => f.data.length < 1_000_000 && f.data.includes('delicti_live'))) ? all : [...all, { name: LIVE_FILE, data: Buffer.from(LIVE) }]; };
+const lastWords = (output: string) => output.trim().split('\n').at(-1)!.slice(0, 300);
+
 const name = z.string().regex(/^[\w.-]{1,60}$/, 'letters, digits, dots and dashes only');
 const added = z.string().regex(/^(?!.*\.\.)[\w.-]+(\/[\w.-]+)*$/, 'a relative path such as parse_fuzzer.c').max(200);
 const program = z.object({
-  name, path: z.string().regex(/^\/(src|delicti)\/(?!.*\.\.)[^\s\0]+$/, 'a path under /src or /delicti').max(300),
+  name, path: z.string().regex(/^\/(src|delicti|plain)\/(?!.*\.\.)[^\s\0]+$/, 'a path under /src, /delicti or /plain').max(300),
   args: z.array(z.string().max(300)).max(20).default(['{input}']).describe('{input} becomes the path of the input file.'),
 });
 
@@ -59,30 +83,40 @@ export function registerNative(e: Engine) {
     name: 'native.build', tool: 'native', effect: 'compute', hidden: noSource,
     schema: z.object({
       source: z.string().optional().describe('Which source, if there is more than one.'),
+      from: z.number().int().optional().describe('Go on from this build, also from one that failed: the script then runs in what that one left, so nothing is built twice. Files and programs of it are kept.'),
       script: z.string().min(1).max(20_000).describe('A bash script, run in /src as root inside the container, on a copy of the source.'),
-      programs: z.array(program).min(1).max(20).describe('The test programs the script leaves behind.'),
+      programs: z.array(program).max(20).default([]).describe('The programs the script leaves behind, at least one unless `from` has some.'),
       files: z.record(added, z.string().max(200_000)).default({}).describe('Files to add under /delicti, such as {"parse_fuzzer.c": "..."}. Keep your test programs here, not in /src, so a mistake in one is never taken for a bug in the project. To look past a bug you already found, correct it in a copy of the file under /src and build that: what is seen in the copy counts for the original.'),
     }),
-    description: `Build a C or C++ project in a sealed container (Ubuntu 24.04 with clang, cmake, make, ninja, autotools and git) so its code can be tested. The script starts in /src, a copy of the source. CC, CXX, CFLAGS and CXXFLAGS are set to clang with memory-error checks (${CFLAGS}): use them. Link a libFuzzer test program with $CC $CFLAGS $FUZZER. Several builds and runs can go on at once, and more wait their turn. Only package sites (Ubuntu, GitHub, PyPI, Conan) can be reached, and only while building. The first build of each source waits for the tester's approval. Returns a build id at once: follow it with native.builds. The recipe is kept, so the same build can be made again without you.`,
-    asks: (en, p) => { const s = sourceOf(p.source); return en.store.kvGet<string[]>('native.approved', []).includes(s.path) ? null : `this is the first build of ${s.name}, which runs its build scripts in a container on this computer`; },
+    description: `Build a C or C++ project in a sealed container (Ubuntu 24.04 with clang, cmake, make, ninja, autotools and git) so its code can be tested. The script starts in /src, a copy of the source. CC, CXX, CFLAGS and CXXFLAGS are set to clang with memory-error checks (${CFLAGS}): use them. Link a libFuzzer test program with $CC $CFLAGS $FUZZER. If a project drops CFLAGS when it links, put them into CC. For a normal build next to it: plain './configure && make' runs a command in /plain, a second copy of the source, with gcc and no checks. Several builds and runs can go on at once, and more wait their turn. Only package sites (Ubuntu, GitHub, PyPI, Conan) can be reached, and only while building. The first build of each source waits for the tester's approval. Returns a build id at once: follow it with native.builds. The recipe is kept, so the same build can be made again without you.`,
+    asks: (en, p) => { const s = sourceOf(p.source ?? (p.from !== undefined ? en.store.getBuild(p.from)?.source : undefined)); return en.store.kvGet<string[]>('native.approved', []).includes(s.path) ? null : `this is the first build of ${s.name}, which runs its build scripts in a container on this computer`; },
     run: (en, p, actor, _reason, ctx) => {
-      const source = sourceOf(p.source);
+      const base = p.from !== undefined ? en.store.getBuild(p.from) : null;
+      if (p.from !== undefined && !base?.image) throw new Error(`Build ${p.from} left nothing to go on from. Start without it.`);
+      const source = sourceOf(p.source ?? base?.source);
+      if (base && base.source !== source.name) throw new Error(`Build ${base.id} is of ${base.source}.`);
+      const programs = [...p.programs, ...(base?.recipe.programs ?? []).filter((x: Program) => !p.programs.some((y) => y.name === x.name))], files = { ...(base?.recipe.files ?? {}), ...p.files };
+      if (!programs.length) throw new Error('Name the programs the script leaves behind.');
+      const before = base ? [...(base.recipe.before ?? []), { script: base.recipe.script, ok: base.status === 'ok' }] : undefined;
       const bad = p.programs.find((x) => p.programs.filter((y) => y.name === x.name).length > 1);
       if (bad) throw new Error(`Two programs are named ${bad.name}.`);
-      const recipe: Recipe = { script: p.script, files: p.files, programs: p.programs };
+      const recipe: Recipe = { script: p.script, files, programs, ...(before ? { before } : {}) };
       const known = en.store.kvGet<string[]>('native.approved', []);
       if (!known.includes(source.path)) en.store.kvSet('native.approved', [...known, source.path]);
       const store = en.store;
       const id = store.addBuild({ author: actorLabel(actor), source: source.name, recipe, leadId: ctx.leadId });
       const work = en.compute(`build ${id}`, en.nativeLimits.buildMinutes, async (signal, limits) => {
         const origin = /^https:\/\/([\w.-]+)\//.exec(source.origin ?? '')?.[1];
-        const r = await sandbox().build({ source, ...recipe, hosts: [...PACKAGE_HOSTS, ...(origin ? [origin] : [])], limits, signal });
+        const r = await sandbox().build({ source, script: recipe.script, files, programs, ...(base ? { base: base.image! } : {}), hosts: [...PACKAGE_HOSTS, ...(origin ? [origin] : [])], limits, signal, onText: (t) => en.hears(`build ${id}`, t) });
         const notes = [r.refused.length ? `Refused: ${r.refused.join(', ')}. Only package sites can be reached.` : '', r.skipped.length ? `Not copied: ${r.skipped.slice(0, 10).join(', ')}${r.skipped.length > 10 ? ` and ${r.skipped.length - 10} more` : ''}.` : '',
           ...Object.entries(r.altered ?? {}).slice(0, 10).map(([at, a]) => (at === `/src/${a.of}` ? `The build changed ${a.of}.` : `${at.slice(5)} is a changed copy of ${a.of}, and counts as it.`))].filter(Boolean).join(' ');
         return () => {
           store.endBuild(id, { status: r.ok ? 'ok' : 'failed', why: [r.why, notes].filter(Boolean).join(' '), log: r.log, image: r.image, altered: r.altered });
+          if (r.missing?.length) store.setBuildRecipe(id, { ...recipe, programs: programs.filter((x) => !r.missing!.includes(x.name)) });
           const inUse = new Set(store.listFuzz().filter((f) => f.status === 'running').map((f) => f.buildId));
-          for (const old of store.listBuilds().filter((b) => b.source === source.name && b.image).slice(KEEP_IMAGES).filter((b) => !inUse.has(b.id))) { void sandbox().removeImage(old.image!).catch(() => {}); store.dropImage(old.id); }
+          const kept = store.listBuilds().filter((b) => b.source === source.name && b.image), good = kept.filter((b) => b.status === 'ok');
+          // One that failed is worth keeping only until a later one went through.
+          for (const old of [...good.slice(KEEP_IMAGES), ...kept.filter((b) => b.status === 'failed' && b.id !== kept[0].id)].filter((b) => !inUse.has(b.id))) { void sandbox().removeImage(old.image!).catch(() => {}); store.dropImage(old.id); }
         };
       });
       void work.then((done) => done()).catch((err) => {
@@ -96,14 +130,15 @@ export function registerNative(e: Engine) {
   e.define({
     name: 'native.builds', tool: 'native', effect: 'read', hidden: noSource,
     schema: z.object({ id: z.number().int().optional(), waitSeconds: z.number().int().min(0).max(120).default(0).describe('Wait this long for a running build to end.'), logLines: z.number().int().min(1).max(2000).default(60) }),
-    description: 'Builds of the source, newest first. With an id: one build with its recipe and the end of its log. Read the log when a build failed, fix the script, and build again.',
+    description: 'Builds of the source, newest first. With an id: one build with its recipe, the end of its log, also while it runs, and the first `errors` in it when it failed. Fix the script then, and build again with `from`, or look around in it with native.shell.',
     run: async (en, p) => {
       if (!p.id) return { result: en.store.listBuilds().map(({ log: _l, altered: _a, recipe, ...b }) => ({ ...b, programs: recipe.programs.map((x: Program) => x.name) })) };
       const until = Date.now() + p.waitSeconds * 1000;
       let b = en.store.getBuild(p.id);
       while (b?.status === 'running' && Date.now() < until) { await new Promise((r) => setTimeout(r, 300)); b = en.store.getBuild(p.id); }
       if (!b) throw new Error(`No build ${p.id}`);
-      return { result: { ...b, altered: Object.fromEntries(Object.entries(b.altered).map(([at, a]) => [at, a.of])), log: b.log.trimEnd().split('\n').slice(-p.logLines).join('\n') } };
+      const log = b.status === 'running' ? en.outputOf(`build ${b.id}`).text : b.log;
+      return { result: { ...b, ...(b.status === 'failed' ? { errors: errorsIn(log) } : {}), altered: Object.fromEntries(Object.entries(b.altered).map(([at, a]) => [at, a.of])), log: log.trimEnd().split('\n').slice(-p.logLines).join('\n') } };
     },
   });
 
@@ -118,23 +153,32 @@ export function registerNative(e: Engine) {
     return { build, image: build.image, prog };
   };
   type Run = { exitCode: number | null; output: string; crash: Crash | null };
+  const placed = (build: NativeBuild, c: Crash | null) => c && { ...c, at: c.at && original(build.altered, c.at), frames: c.frames.map((f) => original(build.altered, f)) };
   const repeat = async (build: NativeBuild, image: string, prog: Program, input: Buffer, times: number, limits: NativeLimits, signal: AbortSignal): Promise<Run[]> => {
     const runs: Run[] = [];
     for (let i = 0; i < times; i++) {
       const r = await sandbox().run(image, prog, input, limits, signal);
       if (signal.aborted) throw new BlockedError('It was stopped.');
-      const placed = (c: Crash | null) => c && { ...c, at: c.at && original(build.altered, c.at), frames: c.frames.map((f) => original(build.altered, f)) };
-      runs.push({ ...r, crash: r.timedOut ? { type: 'timeout', access: null, frames: [], at: null, where: 'unknown' as const, resource: true, key: 'timeout', trace: r.output.slice(-2000) } : placed(parseCrash(r.output, r.exitCode)) });
+      runs.push({ ...r, crash: r.timedOut ? { type: 'timeout', access: null, frames: [], at: null, where: 'unknown' as const, resource: true, key: 'timeout', trace: r.output.slice(-2000) } : placed(build, parseCrash(r.output, r.exitCode)) });
     }
     return runs;
   };
   /** Judges the runs of one input and writes down what they show. The only place a crash becomes a finding. */
-  const record = (en: Engine, { actor, build, program, input, runs, leadId, roundId }: { actor: Actor; build: NativeBuild; program: string; input: Buffer; runs: Run[]; leadId: number | null; roundId: number | null }) => {
+  const record = (en: Engine, { actor, build, program, input, runs, leadId, roundId, by }: { actor: Actor; build: NativeBuild; program: string; input: Buffer; runs: Run[]; leadId: number | null; roundId: number | null; /** The script that caused it, when no single program did. */ by?: { script: string; files: Files; seconds: number } }) => {
     const store = en.store;
     const v = judgeRuns(runs.map((r) => r.crash));
     const out = runs[0].output.trimEnd();
     if (!v.crash) return { verdict: v.verdict, why: v.why, exitCode: runs[0].exitCode, output: out.slice(-3000), crashId: null, findingId: null, type: null, at: null };
     const changed = changedIn(v.crash);
+    // A normal build shows no place. The same input on the build with checks does, and then this is one more proof of that finding.
+    const twin = v.verdict === 'unplaced' ? store.listCrashes().find((c) => c.findingId && c.source === build.source && c.verdict === 'reproduced' && c.inputHash === createHash('sha256').update(input).digest('hex')) : undefined;
+    if (twin) {
+      const crashId = store.addCrash({ author: actorLabel(actor), source: build.source, buildId: build.id, program, input, crash: v.crash, verdict: v.verdict, why: v.why, runs: runs.length, leadId, roundId }), f = store.getFinding(twin.findingId!)!;
+      store.setCrashFinding(crashId, f.id);
+      store.setFindingEvidence(f.id, { ...(f.evidence as object), normalBuild: { crashId, program, buildId: build.id, says: `The program ${program}, built without checks, ends with ${v.crash.type} in ${runs.length} of ${runs.length} runs of the same input.` } });
+      en.changed('findings', 'leads');
+      return { verdict: v.verdict, why: `It crashes every time. Kept with finding ${f.id}, which has the same input: a normal build crashes too.`, crashId, findingId: f.id, type: v.crash.type, access: v.crash.access, at: v.crash.at, trace: v.crash.trace };
+    }
     const same = store.listCrashes().find((c) => c.key === v.crash!.key && c.source === build.source && c.verdict === 'reproduced');
     const crashId = store.addCrash({ author: actorLabel(actor), source: build.source, buildId: build.id, program, input, crash: v.crash, verdict: v.verdict, why: v.why, runs: runs.length, leadId, roundId });
     let findingId: number | null = same?.findingId ?? null, note = v.why;
@@ -149,8 +193,8 @@ export function registerNative(e: Engine) {
       findingId = store.addFinding({
         author: actorLabel(actor), kind: 'crash', status: 'needs_review', leadId, requestIds: [],
         title: titleOf(v.crash),
-        proof: `${v.why}${changed ? ` It was seen in ${changed}, which the build changed. The change could be the cause, so replay the same input on the code as it is.` : ''}${UNCONFIRMED}`,
-        evidence: { crashId, trace: v.crash.trace, program, buildId: build.id, ...(changed ? { changedCopy: changed } : {}) },
+        proof: `${v.why}${changed ? ` It was seen in ${changed}, which the build changed. The change could be the cause, so replay the same input on the code as it is.` : ''}${by ? ' The report was printed by a script of the agent, which is kept with it.' : ''}${UNCONFIRMED}`,
+        evidence: { crashId, trace: v.crash.trace, program, buildId: build.id, ...(by ?? {}), ...(changed ? { changedCopy: changed } : {}) },
       });
       en.placeFinding(findingId, [], leadId, actor);
       // One found without an area still gets its place in the code, so it can be dug into.
@@ -202,31 +246,120 @@ export function registerNative(e: Engine) {
     name: 'native.script', tool: 'native', effect: 'compute', hidden: noSource,
     schema: z.object({
       script: z.string().min(1).max(200_000).describe('A bash script. It starts in a folder with your files. Python 3, clang and what the build installed are there. /tmp is writable, /src is not: copy what you want to change. What it leaves in /tmp/out is given back.'),
-      files: z.array(z.object({ name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,80}$/), base64: z.string().max(MAX_INPUT * 1.4) })).max(50).default([]),
+      files: z.array(scriptFile).max(50).default([]),
       buildId: z.number().int().optional().describe('Default: the latest build that worked.'), source: z.string().optional(),
-      seconds: z.number().int().min(1).max(300).default(60),
+      seconds: z.number().int().min(1).max(900).default(60),
+      crash: z.boolean().default(false).describe('Record the crash it causes, for a server or anything else that takes more than one input. The script has to print the crash report of the memory checker, and runs 3 times.'),
+      tag: z.string().max(40).optional().describe('Leave this out.'), whole: z.boolean().default(false).describe('Leave this out.'),
       shows: z.object({ title: z.string().trim().min(8).max(160).describe('The problem, as a finding is titled.'), text: z.string().trim().min(4).max(300).describe('Words the script prints only when the problem is there, written by the program under test where possible.'), why: z.string().trim().min(10).max(2000).describe('What is wrong, with file and line, how outside input gets there, and what the control does differently.') }).optional().describe('Record a problem that is not a crash as a finding. The script then runs 3 more times, where the text has to come out every time, and once with DELICTI_CONTROL=1 set, where it must not: have the script leave out the attack then. The finding waits for the tester\'s review.'),
     }),
     asIs: ['script', 'files'],
-    description: 'Run a script of your own in a clean container that holds what a build made, with no way out. For programs that talk to each other it has the addresses 10.9.0.1 to 10.9.0.4 and fd00::1 to fd00::4 with multicast, so a server, a client and an attacker can each be a host of their own. The quickest way to try many inputs or many suspicions in one go: make the inputs in Python, run the programs on each, print what happened. It can also compile a small program against the built library. An input that crashed is recorded with native.replay. Any other problem it proves, such as a skipped check or a secret handed out, is recorded with `shows`.',
+    description: 'Run a script of your own in a clean container that holds what a build made, with no way out. For programs that talk to each other it has the addresses 10.9.0.1 to 10.9.0.4 and fd00::1 to fd00::4 with multicast, so a server, a client and an attacker can each be a host of their own. The quickest way to try many inputs or many suspicions in one go: make the inputs in Python, run the programs on each, print what happened. It can also compile a small program against the built library. An input that crashed is recorded with native.replay. Any other problem it proves, such as a skipped check or a secret handed out, is recorded with `shows`, and a crash of a server with `crash`. `import delicti_live` gives Python scripts help with servers: Server starts one and waits for its port, limits measures whether something small makes it hold more and more.',
     run: (en, p, actor, reason, ctx) => {
       const build = p.buildId ? en.store.getBuild(p.buildId) : en.store.listBuilds().find((b) => b.status === 'ok' && b.image && (!p.source || b.source === p.source));
       if (!build?.image || build.status !== 'ok') throw new Error(p.buildId ? `Build ${p.buildId} cannot be used. Build it again.` : 'There is no working build yet. Use native.build first.');
       const image = build.image;
-      return en.compute(`script ${Date.now().toString(36)}`, ((p.shows ? 4 : 1) * (p.seconds + 15)) / 60, async (signal, limits) => {
+      if (p.shows && p.crash) throw new Error('It is either a crash or something else that `shows` describes.');
+      const job = `script ${p.tag ?? Date.now().toString(36)}`;
+      return en.compute(job, ((p.shows ? 4 : p.crash ? 3 : 1) * (p.seconds + 15)) / 60, async (signal, limits) => {
         if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
-        const files = p.files.map((f) => ({ name: f.name, data: Buffer.from(f.base64, 'base64') })), go = async (control: boolean) => { const x = await sandbox().script(image, `${control ? 'export DELICTI_CONTROL=1\n' : ''}${p.script}`, files, p.seconds, limits, signal); if (signal.aborted) throw new BlockedError('It was stopped.'); return x; };
+        let first = true;
+        const files = withLive(p.script, p.files), go = async (control: boolean) => { const x = await sandbox().script(image, `${control ? 'export DELICTI_CONTROL=1\n' : ''}${p.script}`, files, p.seconds, limits, signal, first ? (t) => en.hears(job, t) : undefined); first = false; if (signal.aborted) throw new BlockedError('It was stopped.'); return x; };
         const r = await go(false), said = p.shows?.text;
-        let missing = said && !r.output.includes(said) ? 'The text did not come out.' : '', control: typeof r | null = null;
-        for (let n = 2; said && !missing && n <= 3; n++) if (!(await go(false)).output.includes(said)) missing = `The text came out in run 1, but not in run ${n}.`;
-        if (said && !missing) { control = await go(true); if (control.output.includes(said)) missing = 'The text also came out in the control run, with DELICTI_CONTROL=1, so it does not show the problem.'; else if (!control.output.trim()) missing = 'The control run, with DELICTI_CONTROL=1, printed nothing, so it shows nothing. Have it do the same without the attack, and print what happened.'; }
+        let missing = said && !r.output.includes(said) ? (r.exitCode ? `The script ended with exit code ${r.exitCode}: ${lastWords(r.output)}` : r.timedOut ? 'The text did not come out before its time was up.' : 'The text did not come out.') : '', control: typeof r | null = null;
+        for (let n = 2; said && !missing && n <= 3; n++) { const x = await go(false); if (!x.output.includes(said)) missing = `The text came out in run 1, but not in run ${n}. That one ended with: ${x.output.trim().slice(-600)}`; }
+        const runs: Run[] = p.crash ? [r, ...(parseCrash(r.output, r.exitCode) ? [await go(false), await go(false)] : [])].map((x) => ({ exitCode: x.exitCode, output: x.output, crash: placed(build, parseCrash(x.output, x.exitCode)) })) : [];
+        if (said && !missing) { control = await go(true); if (control.output.includes(said)) missing = `The text also came out in the control run, with DELICTI_CONTROL=1, so it does not show the problem. When something grows in both, print how much and compare the amounts, or compare with a server nobody talks to: limits() in delicti_live does both. The control said: ${control.output.trim().slice(-600)}`; else if (!control.output.trim()) missing = 'The control run, with DELICTI_CONTROL=1, printed nothing, so it shows nothing. Have it do the same without the attack, and print what happened.'; }
         return () => {
           let findingId: number | null = null;
           if (p.shows && !missing) findingId = recordShown(en, actor, build, { ...p.shows, script: p.script, files: p.files, seconds: p.seconds, output: r.output, control: control!.output, leadId: ctx.leadId });
           const roundId = roundFor(en, actor, ctx.leadId, reason); if (roundId) en.store.countReplay(roundId);
-          return { result: { ...(p.shows ? { findingId, recorded: missing ? `Nothing was recorded. ${missing}` : `Finding ${findingId}, needs review.` } : {}), exitCode: r.exitCode, timedOut: r.timedOut, seconds: Number((r.ms / 1000).toFixed(1)), output: r.output.length > 30_000 ? `${r.output.slice(0, 15_000)}\n[...]\n${r.output.slice(-15_000)}` : r.output, files: r.files.map((f) => ({ name: f.name, base64: f.data.toString('base64') })) }, detail: r.timedOut ? `ended after ${p.seconds} seconds` : `exit code ${r.exitCode}` };
+          const said1 = parseCrash(r.output, null), crashed = p.crash ? record(en, { actor, build, program: 'script:own', input: Buffer.from(JSON.stringify([p.script, ...p.files])), runs, leadId: ctx.leadId, roundId, by: { script: p.script, files: p.files, seconds: p.seconds } }) : null;
+          return { result: { ...(crashed ? { crash: { ...crashed, trace: undefined, output: undefined } } : said1 && !p.shows ? { noticed: `It printed a crash report: ${describe(said1.type, said1.access)}${said1.at ? ` in ${said1.at.fn} (${said1.at.file}:${said1.at.line})` : ''}. It is not recorded yet: run the script with crash, or native.replay for a single input.` } : {}), ...(p.shows ? { findingId, recorded: missing ? `Nothing was recorded. ${missing}` : `Finding ${findingId}, needs review.` } : {}), exitCode: r.exitCode, timedOut: r.timedOut, seconds: Number((r.ms / 1000).toFixed(1)), ...(r.output.length > 30_000 && !p.whole ? { leftOut: r.output.length - 30_000 } : {}), output: r.output.length > 30_000 && !p.whole ? `${r.output.slice(0, 15_000)}\n[... ${r.output.length - 30_000} characters left out ...]\n${r.output.slice(-15_000)}` : r.output, files: r.files.map((f) => ({ name: f.name, base64: f.data.toString('base64') })) }, detail: r.timedOut ? `ended after ${p.seconds} seconds` : `exit code ${r.exitCode}` };
         };
       }).then((done) => done());
+    },
+  });
+
+  e.define({
+    name: 'native.shell', tool: 'native', effect: 'compute', hidden: noSource,
+    schema: z.object({
+      command: z.string().min(1).max(200_000).describe('Bash. It starts in /src.'),
+      files: z.array(scriptFile).max(50).default([]).describe('Files to put into /work first.'),
+      buildId: z.number().int().optional().describe('Default: the latest build that left something, also one that failed.'), source: z.string().optional(),
+      seconds: z.number().int().min(1).max(1800).default(120), fresh: z.boolean().default(false).describe('Throw away what earlier commands changed.'),
+      tag: z.string().max(40).optional().describe('Leave this out.'), whole: z.boolean().default(false).describe('Leave this out.'),
+    }),
+    asIs: ['command', 'files'],
+    description: 'Run a command as root in a container that stays between commands, with everything a build left, also one that failed. Here you can do as you like: start the real server in the background, talk to it, change the source, compile again, use gdb, leave notes in /work. It has the addresses 10.9.0.1 to 10.9.0.4 and no way out: packages are installed by a build. Nothing here counts as proof. When something is wrong, show it on a clean build with native.script, native.replay or native.live.',
+    run: (en, p) => {
+      const build = p.buildId ? en.store.getBuild(p.buildId) : en.store.listBuilds().find((b) => b.image && (!p.source || b.source === p.source));
+      if (!build?.image) throw new Error(p.buildId ? `Build ${p.buildId} left nothing to look at. Build it again.` : 'There is no build yet. Use native.build first.');
+      const s = sandbox(), image = build.image, job = `shell ${p.tag ?? Date.now().toString(36)}`;
+      if (!s.shell) throw new Error('A shell is not available here.');
+      return en.compute(job, (p.seconds + 15) / 60, async (signal, limits) => {
+        if (!(await s.hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
+        if (p.fresh) await s.closeShells?.(String(build.id));
+        const r = await s.shell!(String(build.id), image, p.command, withLive(p.command, p.files), p.seconds, limits, signal, (t) => en.hears(job, t));
+        if (signal.aborted) throw new BlockedError('It was stopped.');
+        return () => ({ result: { buildId: build.id, ...(r.fresh ? { fresh: true } : {}), exitCode: r.exitCode, timedOut: r.timedOut, seconds: Number((r.ms / 1000).toFixed(1)), output: r.output.length > 30_000 && !p.whole ? `${r.output.slice(0, 15_000)}\n[... ${r.output.length - 30_000} characters left out ...]\n${r.output.slice(-15_000)}` : r.output }, detail: p.command.split('\n')[0].slice(0, 160) });
+      }).then((done) => done());
+    },
+  });
+
+  e.define({
+    name: 'native.live', tool: 'native', effect: 'compute', hidden: noSource,
+    schema: z.object({
+      name: z.string().regex(/^[\w.-]{1,40}$/).describe('What it tests, such as control-port.'), script: z.string().min(1).max(200_000).describe('Python that ends in live.fuzz(...).'),
+      files: z.array(scriptFile).max(50).default([]), buildId: z.number().int().optional().describe('Default: the latest build that worked.'), source: z.string().optional(), minutes: z.number().min(0.2).max(60).default(5),
+    }),
+    asIs: ['script', 'files'],
+    description: `Fuzz a real running server through its own protocol. You write a short Python script: how to start it, what a good session looks like, how to send one step. delicti_live does the rest: it changes and reorders sessions, notices a crash, an end, silence, and memory, files, disk or processor time that are not given back, shortens what did it and goes on. With \`real\` it searches in a copy of the source where you corrected what is already known, so it gets past that, and tries each hit on the code as it is. Delicti then plays every hit again in clean containers, and what comes out every time becomes a finding that needs review. Returns an id: follow it with native.fuzzing. The functions are explained in the module: native.script with "python3 -c 'import delicti_live; help(delicti_live)'".`,
+    run: (en, p, actor, reason, ctx) => {
+      const build = p.buildId ? en.store.getBuild(p.buildId) : en.store.listBuilds().find((b) => b.status === 'ok' && b.image && (!p.source || b.source === p.source));
+      if (!build?.image || build.status !== 'ok') throw new Error(p.buildId ? `Build ${p.buildId} cannot be used. Build it again.` : 'There is no working build yet. Use native.build first.');
+      if (!/\bdelicti_live\b/.test(p.script)) throw new Error('The script has to import delicti_live and call its fuzz function.');
+      if (p.files.reduce((n, f) => n + f.base64.length, 0) > 2_500_000) throw new Error('The files may be 1.8 MB at most, since they are kept with each finding.');
+      const store = en.store, image = build.image, program = `live:${p.name}`, seconds = Math.round(p.minutes * 60), roundId = roundFor(en, actor, ctx.leadId, reason);
+      const id = store.addFuzz({ author: actorLabel(actor), source: build.source, buildId: build.id, program, minutes: p.minutes, leadId: ctx.leadId, roundId }), job = `fuzzing ${id}`;
+      const files: Files = [...p.files, { name: 'live.py', base64: Buffer.from(p.script).toString('base64') }];
+      const work = en.compute(job, p.minutes + TRIAGE_MINUTES, async (signal, limits, end) => {
+        if (!(await sandbox().hasImage(image))) throw new Error(`The image of build ${build.id} is gone. Build it again.`);
+        const go = async (env: string, more: Files, time: number, ...rest: [((t: string) => void)?, AbortSignal?]) => { const script = `${env}\nexec python3 -u live.py`, all = [...files, ...more]; const r = await sandbox().script(image, script, withLive(script, all), time, limits, signal, ...rest); if (signal.aborted) throw new BlockedError('It was stopped.'); return { r, script, all }; };
+        let stats = liveStats(''), text = '';
+        const { r } = await go(`export DELICTI_SECONDS=${seconds}`, [], seconds + 120, (t) => { en.hears(job, t); text = (text + t).slice(-20_000); const s = liveStats(text); if (s && s.seconds !== stats?.seconds) { stats = s; if (!signal.aborted) { store.fuzzStats(id, s); en.changed('native'); } } }, end);
+        stats = liveStats(r.output) ?? stats;
+        if (!stats) return () => { store.endFuzz(id, { status: 'failed', why: `It played no session. ${r.output.split('\n').find((l) => l.startsWith(LIVE_MARK))?.slice(0, 300) ?? lastWords(r.output)}`, stats: null, log: r.output, crashIds: [], corpus: [] }); };
+        // A script that fell over did not search for as long as it was asked to, and must not look as if it found nothing.
+        const fell = r.exitCode && !end.aborted ? `The script ended early with exit code ${r.exitCode}: ${lastWords(r.output)}` : '';
+        const until = Date.now() + (TRIAGE_MINUTES - 1) * 60_000, hits = r.files.filter((f) => /^live-\d+\.json$/.test(f.name)).flatMap((f) => { try { return [{ file: { name: f.name, base64: f.data.toString('base64') }, data: f.data, ...(JSON.parse(f.data.toString('utf8')) as { kind: string; key: string; real?: string | null }) }]; } catch { return []; } });
+        const crashes: { hit: (typeof hits)[number]; runs: Run[]; script: string; all: Files }[] = [], shown: { hit: (typeof hits)[number]; output: string; control: string; script: string; all: Files }[] = [], lost: string[] = [];
+        for (const hit of hits) {
+          if (Date.now() > until) { lost.push(`${hit.key} (no time to look)`); continue; }
+          const again = (control = '') => go(`${control}export DELICTI_REPLAY=${hit.file.name}`, [hit.file], 90);
+          if (hit.kind === 'crash') {
+            const all = [await again(), await again(), await again()];
+            crashes.push({ hit, script: all[0].script, all: all[0].all, runs: all.map(({ r: x }) => ({ exitCode: x.exitCode, output: x.output, crash: placed(build, parseCrash(x.output, x.exitCode)) })) });
+          } else if (LIVE_SHOWN[hit.kind]) {
+            const { says } = LIVE_SHOWN[hit.kind], one = await again();
+            const good = one.r.output.includes(says) && (await again()).r.output.includes(says) && (await again()).r.output.includes(says), control = good ? (await again('export DELICTI_CONTROL=1\n')).r.output : '';
+            if (good && control.trim() && !control.includes(says)) shown.push({ hit, output: one.r.output, control, script: one.script, all: one.all });
+            else lost.push(`${hit.key} (${!good ? (hit.real === null ? 'only in the corrected copy' : 'not every time') : 'the control run does the same'})`);
+          }
+        }
+        return () => {
+          const results = crashes.map((c) => { const x = record(en, { actor, build, program, input: c.hit.data, runs: c.runs, leadId: ctx.leadId, roundId, by: { script: c.script, files: c.all, seconds: 90 } }); if (x.verdict !== 'reproduced') lost.push(`${c.hit.key} (${c.hit.real === null ? 'only in the corrected copy' : x.verdict})`); return x; });
+          const ids = shown.flatMap((x) => { try { return [recordShown(en, actor, build, { title: `${p.name}: a client ${LIVE_SHOWN[x.hit.kind].title}`, text: LIVE_SHOWN[x.hit.kind].says, why: `Found by playing changed sessions against the running server. The session that does it is in ${x.hit.file.name}.`, script: x.script, files: x.all, seconds: 90, output: x.output, control: x.control, leadId: ctx.leadId })]; } catch (err) { lost.push(err instanceof Error ? err.message : String(err)); return []; } });
+          const found = [...new Set([...results.flatMap((x) => (x.verdict === 'reproduced' && x.findingId ? [x.findingId] : [])), ...ids])];
+          const why = [end.aborted ? 'It was stopped early.' : '', fell, found.length ? `Shown again in clean containers: finding ${found.join(', ')}.` : 'It found nothing that comes out every time. That is not proof that there is nothing.', lost.length ? `Not counted: ${lost.join('; ')}.` : ''].filter(Boolean).join(' ');
+          store.endFuzz(id, { status: fell && !found.length ? 'failed' : 'done', why, stats, log: r.output, crashIds: results.flatMap((x) => (x.crashId ? [x.crashId] : [])), corpus: [] });
+          en.changed('leads');
+        };
+      }, true);
+      void work.then((done) => done()).catch((err) => {
+        try { store.endFuzz(id, { status: 'failed', why: err instanceof Error ? err.message : String(err), stats: null, log: en.outputOf(job).text, crashIds: [], corpus: [] }); } catch { /* closed */ }
+      }).finally(() => en.changed('native'));
+      return { result: { fuzzId: id, status: 'running', ...(en.jobList.waiting.includes(job) ? { note: `It waits for a place. Running now: ${en.jobList.running.join(', ')}.` } : {}), next: `native.fuzzing with id ${id} and waitSeconds says how it goes` }, detail: job };
     },
   });
 
@@ -400,6 +533,7 @@ export function registerNative(e: Engine) {
       // An input means something only to the program it was made for, so all of them have to come from one.
       const sets = [keep, ...others].map((f) => all.filter((c) => c.findingId === f.id && c.verdict === 'reproduced')).concat(loose.map((c) => [c]));
       const from = [...new Set(sets.flat().map((c) => c.program))].find((x) => sets.every((s) => s.some((c) => c.program === x)));
+      if (from && BY_SCRIPT.test(from)) throw new Error('These crashes come from a script that drives a server, so a fix is checked by running that script against the fixed build. Group them without fixedProgram.');
       if (!from) throw new Error('These crashes come from different test programs, and the input of one means nothing to another. Replay the inputs on one program first, or group them without fixedProgram.');
       const inputs = sets.map((s) => s.find((c) => c.program === from)!);
       return en.compute(`check of the fix in ${prog.name}`, (inputs.length * 3 * en.nativeLimits.replaySeconds) / 60, async (signal, limits) => {
@@ -484,6 +618,13 @@ export const describe = (type: string, access: string | null) => {
   const plain: Record<string, string> = { 'heap-buffer-overflow': 'Heap buffer overflow', 'stack-buffer-overflow': 'Stack buffer overflow', 'global-buffer-overflow': 'Global buffer overflow', 'heap-use-after-free': 'Use after free', 'attempting-double-free': 'Double free', attempting: 'Bad free', 'stack-overflow': 'Stack overflow', SEGV: 'Invalid memory access', ABRT: 'Abort', 'signal ABRT': 'Abort' };
   return `${plain[type] ?? type.replace(/-/g, ' ')}${access ? ` (${access})` : ''}`;
 };
+
+/** The last line in which the live module says how it goes. */
+export function liveStats(text: string): FuzzStats | null {
+  const line = text.split('\n').findLast((l) => l.startsWith(`${LIVE_MARK} {`) && l.endsWith('}'));
+  if (!line) return null;
+  try { const s = JSON.parse(line.slice(LIVE_MARK.length)); return { runs: s.sessions, perSecond: Math.round((s.sessions / Math.max(1, s.seconds)) * 10) / 10, reached: s.kinds, inputs: s.steps, crashes: s.hits, seconds: s.seconds, answers: s.answers, seen: s.seen, starts: s.starts }; } catch { return null; }
+}
 
 /** What a run ran out of, if anything. */
 const spentOf = (r: Measured, crash: Crash | null, l: NativeLimits): 'time' | 'memory' | null => (r.timedOut || crash?.type === 'timeout' ? 'time' : /^(out-of-memory|allocation-size-too-big|calloc-overflow)$/.test(crash?.type ?? '') || (r.exitCode === -9 && r.peakMb > l.memoryMb / 2) || r.peakMb >= l.memoryMb * 0.9 ? 'memory' : null);

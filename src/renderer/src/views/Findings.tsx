@@ -196,7 +196,7 @@ export function FindingView({ id, back, go }: { id: number; back: () => void; go
             </section>
           )}
           {f.kind === 'crash' && f.evidence.crashId && <CrashFacts id={f.evidence.crashId} />}
-          {f.kind === 'shown' && <section className="fcard"><h3>The script that shows it</h3><pre className="crash-trace">{plain(f.evidence.script)}</pre>{f.evidence.files?.map((x: any) => <details key={x.name}><summary>{x.name}</summary><pre className="crash-trace">{fileText(x.base64)}</pre></details>)}<p className="muted">Run on build {f.evidence.buildId}</p></section>}
+          {f.evidence.script && <section className="fcard"><h3>The script that shows it</h3><pre className="crash-trace">{plain(f.evidence.script)}</pre>{f.evidence.files?.map((x: any) => <details key={x.name}><summary>{x.name}</summary><pre className="crash-trace">{fileText(x.base64)}</pre></details>)}<p className="muted">Run on build {f.evidence.buildId}</p></section>}
           {(f.kind === 'crash' || f.kind === 'shown') && f.status === 'needs_review' && <CrashReview id={id} back={back} />}
           {f.agentOpinion && (
             <section className="fcard opinion">

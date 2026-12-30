@@ -131,21 +131,30 @@ export class Engine extends EventEmitter {
 
   get task(): TaskState { return this.store.kvGet('task', DEFAULT_TASK); }
   set task(t: TaskState) { if (t.takenOver) this.stopJobs(); this.store.kvSet('task', t); this.changed('task'); }
-  private stopJobs() { for (const j of this.jobs) { j.stop.abort(); j.go?.(); } }
+  private stopJobs() { void this.services?.sandbox?.closeShells?.().catch(() => {}); for (const j of this.jobs) { j.stop.abort(); j.go?.(); } }
   /** Ends one job by its name. False when there is none by that name. */
   stopJob(what: string): boolean { const j = [...this.jobs].find((x) => x.what === what); if (j?.canEnd && !j.go) j.end.abort(); else j?.stop.abort(); j?.go?.(); return !!j; }
   /** Ends all container work and waits until the containers are gone. Without the wait, they go on running after Delicti has closed. */
   async endJobs(atMostMs = 20_000): Promise<void> {
     this.stopJobs();
     for (const until = Date.now() + atMostMs; this.jobs.size && Date.now() < until;) await new Promise((r) => setTimeout(r, 50));
+    await this.services.sandbox?.closeShells?.().catch(() => {});
   }
   /** Jobs that wait for a free place. */
   get queued(): number { return [...this.jobs].filter((j) => j.go).length; }
   /** What runs in containers now, and what waits for a place. */
   get jobList(): { running: string[]; waiting: string[] } { const all = [...this.jobs]; return { running: all.filter((j) => !j.go).map((j) => j.what), waiting: all.filter((j) => j.go).map((j) => j.what) }; }
-  /** Fuzzing goes on for long, so it leaves one place free. Else a build or a test of a minute waits behind it. */
-  private hasPlace(job: { what: string }): boolean {
-    const most = this.nativeLimitsNow(), now = [...this.jobs].filter((j) => !j.go && j !== job), long = (w: string) => w.startsWith('fuzzing ');
+  /** What a job printed so far, for whoever waits for it. `at` counts from its first character, `text` is what is still kept. */
+  private printed = new Map<string, { at: number; text: string }>();
+  hears(what: string, text: string) { const p = this.printed.get(what) ?? { at: 0, text: '' }; p.text += text; if (p.text.length > 400_000) { const cut = p.text.length - 300_000; p.at += cut; p.text = p.text.slice(cut); } this.printed.set(what, p); }
+  outputOf(what: string, from = 0): { at: number; text: string; state: 'waiting' | 'running' | 'none' } {
+    const p = this.printed.get(what) ?? { at: 0, text: '' }, j = [...this.jobs].find((x) => x.what === what), at = Math.max(p.at, from);
+    return { at: at + Math.max(0, p.text.length - (at - p.at)), text: p.text.slice(at - p.at), state: !j ? 'none' : j.go ? 'waiting' : 'running' };
+  }
+  /** Fuzzing goes on for long, so it leaves one place free. What takes a few minutes at most has a place of its own, so that it never waits behind a build. */
+  private hasPlace(job: { what: string; atMost: number }): boolean {
+    const most = this.nativeLimitsNow(), now = [...this.jobs].filter((j) => !j.go && j !== job), long = (w: string) => w.startsWith('fuzzing '), short = (j: { what: string; atMost: number }) => !long(j.what) && !j.what.startsWith('build ') && j.atMost <= 6;
+    if (short(job) && !now.some(short)) return true;
     return now.length < most && (!long(job.what) || most === 1 || now.filter((j) => long(j.what)).length < most - 1);
   }
   get nativeLimits(): NativeLimits { return nativeLimitsOf(this.store.kvGet<Partial<NativeLimits>>('native.limits', {})); }
@@ -171,6 +180,8 @@ export class Engine extends EventEmitter {
       return done;
     } finally {
       this.jobs.delete(job);
+      // Kept a moment longer, so that somebody who follows it gets the end.
+      setTimeout(() => { if (![...this.jobs].some((j) => j.what === what)) this.printed.delete(what); }, 60_000).unref();
       if (store === this.store) try { store.kvSet('native.usedMinutes', store.kvGet('native.usedMinutes', 0) + (Date.now() - t0) / 60_000); } catch { /* closed */ }
       for (const next of [...this.jobs]) if (next.go && this.hasPlace(next)) { const go = next.go; next.go = null; go(); }
     }

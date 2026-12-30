@@ -15,7 +15,8 @@ describe('what to go on with', () => {
     expect(movesOf(e)[0].cli).toBe('recon');
     await call('recon_run');
     expect(movesOf(e).map((m) => m.how)).toContain('research_guide');
-    expect(movesOf(e)[0].how).toBe('ideas_add');
+    // On code alone nobody is told to write lists first.
+    expect(movesOf(e).map((m) => m.how)).not.toContain('ideas_add');
     const a = (await call('research_add', { title: 'Name length', file: 'src/tinymsg.c', function: 'read_name' })).result.id;
     expect(movesOf(e)[0].cli).toBe(`dig ${a} "<question>"`);
     await call('research_dig', { id: a, question: 'q' });

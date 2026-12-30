@@ -50,10 +50,10 @@ function Running({ onArea }: { onArea: (id: number) => void }) {
           <div key={`${kind}${b.id}`} className="run">
             <span className="adot working pulse" aria-hidden="true" />
             <div className="grow">
-              <div><b>{kind === 'build' ? `Building ${b.source}` : `Fuzzing ${b.program}`}</b>{b.leadId ? <> for <a className="ref" onClick={() => onArea(b.leadId)}>area {b.leadId}</a></> : ''} <span className="muted mono">{kind === 'fuzz' ? `${clock(s?.seconds ?? 0)} of ${clock(b.minutes * 60)}` : clock(gone)}</span></div>
+              <div><b>{kind === 'build' ? `Building ${b.source}` : `Fuzzing ${b.program.replace(/^live:/, 'the running server, ')}`}</b>{b.leadId ? <> for <a className="ref" onClick={() => onArea(b.leadId)}>area {b.leadId}</a></> : ''} <span className="muted mono">{kind === 'fuzz' ? `${clock(s?.seconds ?? 0)} of ${clock(b.minutes * 60)}` : clock(gone)}</span></div>
               {kind === 'fuzz' && <>
                 <div className="rbar wide" role="progressbar" aria-valuenow={Math.round(part!)} aria-valuemin={0} aria-valuemax={100} aria-label="Time"><span style={{ width: `${part}%` }} /></div>
-                <div className="muted small">{s ? <>{n(s.runs, 'input')} tried, {s.perSecond.toLocaleString('en')} a second, {n(s.reached, 'place')} reached, <b className={s.crashes ? 'warn-text' : ''}>{n(s.crashes, 'crash', 'crashes')}</b></> : 'Starting, or waiting for a free place'}</div>
+                <div className="muted small">{s && b.program?.startsWith('live:') ? <>{n(s.runs, 'session')} played, {n(s.reached, 'different answer')}, <b className={s.crashes ? 'warn-text' : ''}>{n(s.crashes, 'hit')}</b></> : s ? <>{n(s.runs, 'input')} tried, {s.perSecond.toLocaleString('en')} a second, {n(s.reached, 'place')} reached, <b className={s.crashes ? 'warn-text' : ''}>{n(s.crashes, 'crash', 'crashes')}</b></> : 'Starting, or waiting for a free place'}</div>
               </>}
             </div>
             <button className="btn small" onClick={() => stop(kind, b.id)}><Icon name="stop" size={13} />Stop</button>

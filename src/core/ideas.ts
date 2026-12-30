@@ -7,7 +7,7 @@ import { actorLabel, BlockedError } from './types.js';
  * Suspicions, written down while reading and tested one after another. Comparing runs showed that what gets missed is seldom
  * code nobody read: it was on the screen, looked odd or not, and was never written down, because the work had gone deep on something else.
  */
-export interface Idea { id: number; ts: number; author: string; text: string; where: string; test: string; /** `left`: given up without a test. */ state: 'open' | 'shown' | 'no' | 'left'; note: string; leadId: number | null }
+export interface Idea { id: number; ts: number; author: string; text: string; where: string; test: string; /** `left`: given up without a test. */ state: 'open' | 'shown' | 'no' | 'left'; note: string; leadId: number | null; findingId?: number }
 
 export const ideasOf = (e: Engine) => e.store.kvGet<Idea[]>('ideas', []);
 export const openIdeas = (e: Engine) => ideasOf(e).filter((i) => i.state === 'open');
@@ -65,6 +65,7 @@ export function registerIdeas(e: Engine) {
     name: 'ideas.settle', tool: 'agent', effect: 'draft',
     schema: z.object({
       ids: z.array(z.number().int()).min(1).max(50), shown: z.boolean().default(false).describe('True when a test showed the problem.'), untested: z.boolean().default(false).describe('True when you give it up without a test, with why in the note. It is reported as not tested, never as fine.'), note: z.string().trim().min(3).max(600).describe('What the test showed, in a sentence.'),
+      findingId: z.number().int().optional().describe('The finding that shows it, when there is one.'),
       requestIds: z.array(z.number().int()).max(50).default([]).describe('The requests that show it. Needed for a problem in the running app: they become its evidence on the map.'),
     }),
     description: 'Say how the test of a suspicion came out. With requests, a shown problem is put on the map as a claim with its evidence. It is not a confirmed finding: only proof makes one.',
@@ -74,8 +75,9 @@ export function registerIdeas(e: Engine) {
       const gone = p.ids.filter((id) => !mine.some((i) => i.id === id));
       if (gone.length) throw new Error(`There is no idea ${gone.join(', ')}.`);
       const sent = p.requestIds.map((id) => { const r = e.store.getRequest(id); if (!r) throw new Error(`No request ${id}`); return r; });
+      if (p.findingId && !e.store.getFinding(p.findingId)) throw new Error(`There is no finding ${p.findingId}.`);
       // For a running app the requests are the evidence. What ran in a container is recorded there.
-      if (p.shown && !sent.length && !e.store.kvGet<unknown[]>('sources', []).length) throw new BlockedError('Name the requests that show it, with requestIds.');
+      if (p.shown && !sent.length && !p.findingId && !e.store.kvGet<unknown[]>('sources', []).length) throw new BlockedError('Name the requests that show it, with requestIds.');
       let leadId: number | null = null;
       if (p.shown && sent.length) {
         const lead = e.store.addLead({ title: mine[0].text.slice(0, 120), kind: 'lead', parentId: null, note: `${mine[0].where}${mine[0].where ? '. ' : ''}${mine.map((i) => i.test).filter(Boolean).join(' ')}`.slice(0, 2000), endpoint: normalizeEndpoint(sent.at(-1)!.path), author: actorLabel(actor), placedByTester: false });
@@ -84,7 +86,7 @@ export function registerIdeas(e: Engine) {
         e.store.saveLead(lead);
         leadId = lead.id;
       }
-      e.store.kvSet('ideas', all.map((i) => (p.ids.includes(i.id) ? { ...i, state: p.shown ? 'shown' : p.untested ? 'left' : 'no', note: p.note, leadId } : i)));
+      e.store.kvSet('ideas', all.map((i) => (p.ids.includes(i.id) ? { ...i, state: p.shown ? 'shown' : p.untested ? 'left' : 'no', note: p.note, leadId, ...(p.findingId ? { findingId: p.findingId } : {}) } : i)));
       e.changed('leads');
       return { result: { leadId, open: openIdeas(e).length }, detail: `${p.ids.length} settled` };
     },

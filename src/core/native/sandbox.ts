@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,9 +12,9 @@ import type { Program } from './recipe.js';
 export interface NativeLimits { memoryMb: number; cpus: number; diskMb: number; buildMinutes: number; replaySeconds: number; totalMinutes: number; /** How many builds and runs may go on at the same time. */ parallel: number }
 export const DEFAULT_NATIVE_LIMITS: NativeLimits = { memoryMb: 2048, cpus: 2, diskMb: 4000, buildMinutes: 15, replaySeconds: 20, totalMinutes: 120, parallel: Math.max(1, Math.min(3, Math.floor(os.cpus().length / 4), Math.floor(os.totalmem() / 4e9))) };
 
-export interface BuildJob { source: SourceRoot; script: string; files: Record<string, string>; programs: Program[]; hosts: string[]; limits: NativeLimits; signal: AbortSignal }
-export interface BuildResult { ok: boolean; why: string; log: string; image: string | null; skipped: string[]; refused: string[]; altered?: Altered }
-export interface FuzzStats { runs: number; perSecond: number; reached: number; inputs: number; crashes: number; seconds: number; /** The second at which it last reached new code. */ lastGain?: number; /** Whether the same inputs took the same way twice. Not there when there was no time to see. */ steady?: boolean }
+export interface BuildJob { /** The image of an earlier build to go on from, instead of a fresh copy of the source. */ base?: string; /** What the build prints, as it comes. */ onText?: (t: string) => void; source: SourceRoot; script: string; files: Record<string, string>; programs: Program[]; hosts: string[]; limits: NativeLimits; signal: AbortSignal }
+export interface BuildResult { ok: boolean; why: string; log: string; image: string | null; skipped: string[]; refused: string[]; altered?: Altered; /** Programs that are not there although the script went through. */ missing?: string[] }
+export interface FuzzStats { runs: number; perSecond: number; reached: number; inputs: number; crashes: number; seconds: number; /** The second at which it last reached new code. */ lastGain?: number; /** Whether the same inputs took the same way twice. Not there when there was no time to see. */ steady?: boolean; /** For a running server: what it answered and what went wrong, with how often, and how often it was started. */ answers?: Record<string, number>; seen?: Record<string, number>; starts?: number }
 /** How much of one function of the project ran, and the lines in it that did not. */
 export interface Reached { fn: string; file: string; line: number; covered: number; total: number; unreached: number[]; /** Set when it was measured in a file the build changed. */ copy?: string }
 export interface FuzzResult { started: boolean; stats: FuzzStats; log: string; /** Smallest first, with what the program printed for each, or null if there was no time to see. */ crashes: { input: Buffer; output: string | null }[]; corpus: Buffer[]; /** Null when it could not be measured. */ reached: Reached[] | null }
@@ -22,9 +23,9 @@ export interface RunResult { exitCode: number | null; output: string; ms: number
 /** Where C and C++ projects get their packages. Everything else is refused while building, and nothing is reachable afterwards. */
 export const PACKAGE_HOSTS = ['archive.ubuntu.com', 'security.ubuntu.com', 'ports.ubuntu.com', 'github.com', 'codeload.github.com', 'githubusercontent.com', 'pypi.org', 'files.pythonhosted.org', 'center2.conan.io'];
 
-const TOOLS_IMAGE = 'delicti-native:2';
+const TOOLS_IMAGE = 'delicti-native:3';
 const TOOLS = `FROM ubuntu:24.04
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang llvm lld libclang-rt-18-dev make cmake ninja-build autoconf automake libtool pkg-config bison flex git python3 ca-certificates curl patch xz-utils iproute2 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends clang llvm lld libclang-rt-18-dev gcc g++ gdb make cmake ninja-build autoconf automake libtool pkg-config bison flex git python3 ca-certificates curl patch xz-utils iproute2 && rm -rf /var/lib/apt/lists/* && printf '%s\\n' '#!/bin/bash' 'cd /plain && unset FUZZER ASAN_OPTIONS && CC=gcc CXX=g++ CFLAGS="-g -O2" CXXFLAGS="-g -O2" LDFLAGS= exec bash -euo pipefail -c "$*"' > /usr/local/bin/plain && chmod +x /usr/local/bin/plain
 `;
 const LABEL = ['--label', 'dev.delicti=1'];
 /** The last one lets the fuzzer see which code an input reaches, and does nothing in other programs. Without -fno-inline, small functions vanish into their callers and nobody can see whether they ran. */
@@ -84,7 +85,7 @@ const MAX_LOG = 256 * 1024;
 interface Out { code: number | null; output: string; timedOut: boolean; ms: number }
 
 /** Runs docker itself. Arguments go as a list, never through a shell. */
-function docker(args: string[], o: { input?: Buffer | string; onOut?: (d: Buffer) => void; onErr?: (d: Buffer) => void; timeoutMs?: number; signal?: AbortSignal; onTimeout?: () => void } = {}): Promise<Out> {
+function docker(args: string[], o: { input?: Buffer | string; /** Both outputs as they come, next to whatever else is done with them. */ onText?: (t: string) => void; onOut?: (d: Buffer) => void; onErr?: (d: Buffer) => void; timeoutMs?: number; signal?: AbortSignal; onTimeout?: () => void } = {}): Promise<Out> {
   return new Promise((resolve, reject) => {
     // A stop that came between two steps counts for the next one too. Otherwise it would run on with nobody listening.
     if (o.signal?.aborted) { reject(new Error('It was stopped.')); return; }
@@ -94,6 +95,7 @@ function docker(args: string[], o: { input?: Buffer | string; onOut?: (d: Buffer
     let head = '', tail = '', timedOut = false;
     const take = (d: Buffer) => { const s = d.toString('utf8'); if (head.length < MAX_LOG / 4) head += s; else { tail += s; if (tail.length > MAX_LOG) tail = tail.slice(-MAX_LOG * 0.75); } };
     child.stdout.on('data', o.onOut ?? take); child.stderr.on('data', (d: Buffer) => { take(d); o.onErr?.(d); });
+    if (o.onText) for (const s of [child.stdout, child.stderr]) { const t = new StringDecoder('utf8'); s.on('data', (d: Buffer) => o.onText!(t.write(d))); }
     const end = () => { o.onTimeout?.(); child.kill(); };
     const timer = o.timeoutMs ? setTimeout(() => { timedOut = true; end(); }, o.timeoutMs) : null;
     o.signal?.addEventListener('abort', end, { once: true });
@@ -248,7 +250,10 @@ export interface Measured { seconds: number; peakMb: number; /** Minus a signal'
 export interface ScriptResult { exitCode: number | null; output: string; ms: number; timedOut: boolean; files: { name: string; data: Buffer }[] }
 export interface Sandbox {
   /** Runs a script where a build left its programs, with these files next to it. */
-  script(image: string, script: string, files: { name: string; data: Buffer }[], seconds: number, l: NativeLimits, signal: AbortSignal): Promise<ScriptResult>;
+  script(image: string, script: string, files: { name: string; data: Buffer }[], seconds: number, l: NativeLimits, signal: AbortSignal, /** What it prints, as it comes. */ onText?: (t: string) => void, /** Ends a search early. What it found is still handed over. */ end?: AbortSignal): Promise<ScriptResult>;
+  /** One command in a container that stays, where everything can be changed. Each `key` has a container of its own. */
+  shell?(key: string, image: string, command: string, files: { name: string; data: Buffer }[], seconds: number, l: NativeLimits, signal: AbortSignal, onText?: (t: string) => void): Promise<RunResult & { fresh: boolean }>;
+  closeShells?(key?: string): Promise<void>;
   build(job: BuildJob): Promise<BuildResult>;
   run(image: string, p: Program, input: Buffer, l: NativeLimits, signal: AbortSignal): Promise<RunResult>;
   /** The same, with the time and the memory it took. */
@@ -260,6 +265,9 @@ export interface Sandbox {
   hasImage(image: string): Promise<boolean>;
   removeImage(image: string): Promise<void>;
 }
+
+/** The few rights that installing packages and changing files needs, inside a container that leads nowhere. */
+const ROOT = ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'KILL', 'SETGID', 'SETUID'].flatMap((c) => ['--cap-add', c]);
 
 export class DockerSandbox implements Sandbox {
   /** Delicti's own compilers, made once from the fixed recipe above. */
@@ -291,36 +299,43 @@ export class DockerSandbox implements Sandbox {
         fs.writeFileSync(at, text);
       }
       fs.writeFileSync(path.join(tmp, 'scripts'), staged.scripts.map((s) => `/src/${s}\0`).join(''));
-      if (job.signal.aborted) return fail('Stopped.');
+      if (job.signal.aborted) return await fail('Stopped.');
 
       await must(['network', 'create', '--internal', ...LABEL, net]);
       await must(['run', '-d', '--name', proxy, ...LABEL, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only', '--memory', '128m', '--pids-limit', '64', '--user', '65534:65534', TOOLS_IMAGE, 'python3', '-I', '-c', PROXY, ...job.hosts]);
       await must(['network', 'connect', '--alias', 'proxy', net, proxy]);
       // Installing packages needs root inside the container and these few rights. It is still a container with no way out but the proxy.
-      await must(['create', '--name', box, '--network', net, '--dns', '127.0.0.1', ...lockedDown(l, 1024), ...['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'SETGID', 'SETUID'].flatMap((c) => ['--cap-add', c]), TOOLS_IMAGE, 'sleep', 'infinity']);
-      for (const d of ['src', 'delicti', 'scripts']) await must(['cp', path.join(tmp, d), `${box}:/${d}`], { timeoutMs: 300_000 });
+      await must(['create', '--name', box, '--network', net, '--dns', '127.0.0.1', ...lockedDown(l, 1024), ...ROOT, job.base ?? TOOLS_IMAGE, 'sleep', 'infinity']);
+      for (const d of job.base ? ['delicti'] : ['src', 'delicti', 'scripts']) await must(['cp', path.join(tmp, d), `${box}:/${d}`], { timeoutMs: 300_000 });
       await must(['start', box]);
-      await must(['exec', box, 'bash', '-c', 'xargs -0 -r chmod +x < /scripts; rm -f /scripts']);
+      if (!job.base) await must(['exec', box, 'bash', '-c', 'xargs -0 -r chmod +x < /scripts; rm -f /scripts']);
+      // A second copy for a build without the memory checker, next to the one with it.
+      if (/\bplain\b/.test(job.script)) await must(['exec', box, 'bash', '-c', 'test -e /plain || cp -a /src /plain'], { timeoutMs: 300_000 });
 
       let why = '';
       watch = setInterval(() => {
         void docker(['container', 'inspect', '--size', '-f', '{{.SizeRw}}', box], { timeoutMs: 30_000 }).then((r) => { if (Number(r.output) > l.diskMb * 1_000_000 && !why) { why = `The build used more than its ${l.diskMb} MB of disk.`; kill(); } }).catch(() => {});
       }, 5000);
       const via = 'http://proxy:8899';
-      const env = { http_proxy: via, https_proxy: via, HTTP_PROXY: via, HTTPS_PROXY: via, CC: 'clang', CXX: 'clang++', CFLAGS, CXXFLAGS: CFLAGS, FUZZER: '-fsanitize=address,fuzzer', ASAN_OPTIONS: ASAN, DEBIAN_FRONTEND: 'noninteractive' };
-      const ran = await docker(['exec', '-i', '--workdir', '/src', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), box, 'bash', '-euo', 'pipefail', '-c', job.script], { timeoutMs: l.buildMinutes * 60_000, signal: job.signal, onTimeout: kill });
+      const env = { http_proxy: via, https_proxy: via, HTTP_PROXY: via, HTTPS_PROXY: via, CC: 'clang', CXX: 'clang++', CFLAGS, CXXFLAGS: CFLAGS, FUZZER: '-fsanitize=address,fuzzer', ASAN_OPTIONS: ASAN, DEBIAN_FRONTEND: 'noninteractive', DEB_BUILD_MAINT_OPTIONS: 'optimize=-lto' };
+      const ran = await docker(['exec', '-i', '--workdir', '/src', ...Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]), box, 'bash', '-euo', 'pipefail', '-c', job.script], { timeoutMs: l.buildMinutes * 60_000, signal: job.signal, onTimeout: kill, onText: job.onText });
       clearInterval(watch);
       log = ran.output;
-      if (job.signal.aborted) return fail('Stopped.');
-      if (ran.timedOut) return fail(`The build took more than its ${l.buildMinutes} minutes.`);
-      if (why) return fail(why);
-      if (ran.code !== 0) return fail(ran.code === 137 ? `The build was ended, most likely for using more than its ${l.memoryMb} MB of memory.` : `The build script ended with exit code ${ran.code}.`);
-      for (const p of job.programs) if ((await docker(['exec', box, 'test', '-x', p.path], { timeoutMs: 20_000 })).code !== 0) return fail(`The build finished, but there is no program at ${p.path}.`);
+      if (job.signal.aborted) return await fail('Stopped.');
+      if (why) return await fail(why);
+      // What a failed build got done is kept, so that the next one can go on from there.
+      const stopped = async (text: string): Promise<BuildResult> => { const r = await fail(text); const kept = await docker(['commit', '--change', 'LABEL dev.delicti=1', box, image], { timeoutMs: 300_000, signal: job.signal }).catch(() => null); return { ...r, image: kept?.code === 0 ? image : null }; };
+      if (ran.timedOut) return await stopped(`The build took more than its ${l.buildMinutes} minutes.`);
+      if (ran.code !== 0) return await stopped(ran.code === 137 ? `The build was ended, most likely for using more than its ${l.memoryMb} MB of memory.` : `The build script ended with exit code ${ran.code}.`);
+      const missing: string[] = [];
+      for (const p of job.programs) if ((await docker(['exec', box, 'test', '-x', p.path], { timeoutMs: 20_000 })).code !== 0) missing.push(p.name);
+      const paths = job.programs.filter((p) => missing.includes(p.name)).map((p) => p.path).join(', ');
+      if (missing.length === job.programs.length) return await stopped(`The build finished, but there is no program at ${paths}.`);
       const altered = await this.altered(box, new Copies(path.join(tmp, 'src')), job.signal).catch(() => ({}));
-      await must(['exec', box, 'chmod', '-R', 'a+rX', '/src', '/delicti'], { timeoutMs: 300_000 });
+      await must(['exec', box, 'bash', '-c', 'chmod -R a+rX /src* /delicti; if [ -e /plain ]; then chmod -R a+rX /plain; fi'], { timeoutMs: 300_000 });
       await must(['stop', '-t', '1', box]);
       await must(['commit', '--change', 'LABEL dev.delicti=1', box, image], { timeoutMs: 600_000 });
-      return { ok: true, why: `Built ${job.programs.map((p) => p.name).join(', ')}.`, log, image, skipped, refused: await this.refused(proxy), altered };
+      return { ok: true, why: `Built ${job.programs.filter((p) => !missing.includes(p.name)).map((p) => p.name).join(', ')}.${missing.length ? ` There is no program at ${paths}, so ${missing.join(', ')} cannot be used.` : ''}`, missing, log, image, skipped, refused: await this.refused(proxy), altered };
     } finally {
       clearInterval(watch);
       await docker(['rm', '-f', box, proxy], { timeoutMs: 60_000 }).catch(() => {});
@@ -390,16 +405,56 @@ export class DockerSandbox implements Sandbox {
     return list.length ? list : null;
   }
 
-  async script(image: string, script: string, files: { name: string; data: Buffer }[], seconds: number, l: NativeLimits, signal: AbortSignal): Promise<ScriptResult> {
+  private shells = new Map<string, { box: string; net: string; image: string }>();
+  async shell(key: string, image: string, command: string, files: { name: string; data: Buffer }[], seconds: number, l: NativeLimits, signal: AbortSignal, onText?: (t: string) => void): Promise<RunResult & { fresh: boolean }> {
+    let s = this.shells.get(key);
+    if (s && (s.image !== image || (await docker(['container', 'inspect', '-f', '{{.State.Running}}', s.box], { timeoutMs: 20_000 })).output.trim() !== 'true')) { await this.closeShells(key); s = undefined; }
+    const fresh = !s;
+    if (!s) {
+      const id = randomBytes(5).toString('hex'), hours = 12 * 3600;
+      s = { box: `delicti-shell-${id}`, net: `delicti-net-${id}`, image };
+      this.shells.set(key, s);
+      const up = await this.playNet(s.net, hours, signal);
+      await must(['run', '-d', '--rm', '--init', '--name', s.box, '--network', up ? `container:${s.net}` : 'none', '--log-driver', 'none', '--workdir', '/src', ...Object.entries({ CC: 'clang', CXX: 'clang++', CFLAGS, CXXFLAGS: CFLAGS, FUZZER: '-fsanitize=address,fuzzer', ASAN_OPTIONS: ASAN }).flatMap(([k, v]) => ['-e', `${k}=${v}`]), ...lockedDown(l, 1024), ...ROOT, image, 'bash', '-c', 'mkdir -p /work; exec sleep "$1"', 'shell', String(hours)], { signal });
+    }
+    const box = s.box, kill = () => { this.shells.delete(key); void docker(['kill', box, s!.net], { timeoutMs: 20_000 }).catch(() => {}); };
+    signal.addEventListener('abort', kill, { once: true });
+    try {
+      if (files.length) await must(['exec', '-i', box, 'bash', '-c', 'mkdir -p /work; while read -r n d && [ -n "$n" ]; do printf %s "$d" | base64 -d > "/work/$n"; done'], { input: `${files.map((f) => `${f.name} ${f.data.toString('base64')}`).join('\n')}\n\n`, signal });
+      const r = await docker(['exec', box, 'timeout', '-k', '2', String(seconds), 'bash', '-c', command.replace(/\r\n/g, '\n')], { timeoutMs: (seconds + 15) * 1000, signal, onTimeout: kill, onText });
+      const size = Number((await docker(['container', 'inspect', '--size', '-f', '{{.SizeRw}}', box], { timeoutMs: 60_000 })).output);
+      if (size > l.diskMb * 1_000_000) { kill(); return { exitCode: null, output: `${r.output}\n(It used more than its ${l.diskMb} MB of disk, so this shell was closed.)`, ms: r.ms, timedOut: false, fresh }; }
+      const timedOut = r.timedOut || r.code === 124;
+      return { exitCode: timedOut ? null : r.code, output: r.output, ms: r.ms, timedOut, fresh };
+    } finally { signal.removeEventListener('abort', kill); }
+  }
+  /** Shells that are being removed. Who closes them again waits for these too, so that Delicti does not end before they are gone. */
+  private closing: Promise<unknown> = Promise.resolve();
+  async closeShells(key?: string) {
+    const gone = [...this.shells].filter(([k]) => key === undefined || k === key);
+    for (const [k] of gone) this.shells.delete(k);
+    if (gone.length) this.closing = Promise.all([this.closing, docker(['rm', '-f', ...gone.flatMap(([, s]) => [s.box, s.net])], { timeoutMs: 60_000 }).catch(() => {})]);
+    await this.closing;
+  }
+  /** Starts the container that holds the four hosts, and waits until they are there. */
+  private async playNet(net: string, seconds: number, signal: AbortSignal): Promise<boolean> {
+    if ((await docker(netArgs(net, seconds), { timeoutMs: 20_000, signal })).code !== 0) return false;
+    for (let i = 0; i <= 20; i++) { if ((await docker(['logs', net], { timeoutMs: 10_000 })).output.includes('ready')) return true; await new Promise((d) => setTimeout(d, 100)); }
+    return false;
+  }
+
+  async script(image: string, script: string, files: { name: string; data: Buffer }[], seconds: number, l: NativeLimits, signal: AbortSignal, onText?: (t: string) => void, end?: AbortSignal): Promise<ScriptResult> {
     const id = randomBytes(5).toString('hex'), name = `delicti-script-${id}`, mark = randomBytes(16).toString('hex'), out: Buffer[] = [], text: string[] = [];
     const kill = () => { void docker(['kill', name], { timeoutMs: 20_000 }).catch(() => {}); };
     let size = 0;
     const take = (d: Buffer) => { if ((size += d.length) < 40_000_000) out.push(d); };
     const input = [{ name: '.script', data: Buffer.from(script.replace(/\r\n/g, '\n')) }, ...files].map((f) => `${f.name} ${f.data.toString('base64')}`).join('\n');
-    const net = `delicti-net-${id}`, up = await docker(netArgs(net, seconds + 60), { timeoutMs: 20_000, signal });
-    let ready = up.code === 0;
-    for (let i = 0; ready && !(await docker(['logs', net], { timeoutMs: 10_000 })).output.includes('ready'); i++) { if (i > 20) ready = false; else await new Promise((d) => setTimeout(d, 100)); }
-    const r = await docker(scriptArgs(image, name, mark, seconds, l, ready ? net : undefined), { input: `${input}\n\n`, timeoutMs: (seconds + 15) * 1000, signal, onTimeout: kill, onOut: take }).finally(() => { void docker(['rm', '-f', net], { timeoutMs: 20_000 }).catch(() => {}); });
+    const net = `delicti-net-${id}`, ready = await this.playNet(net, seconds + 60, signal);
+    end?.addEventListener('abort', () => { void docker(['exec', name, 'touch', '/tmp/live-stop'], { timeoutMs: 20_000 }).catch(() => {}); }, { once: true });
+    // The files it hands back come marked in the same stream. They are not something it printed.
+    let line = '';
+    const show = onText && ((t: string) => { const all = (line + t).split('\n'); line = all.pop()!; const text = all.filter((x) => !x.includes(mark)); if (text.length) onText(`${text.join('\n')}\n`); });
+    const r = await docker(scriptArgs(image, name, mark, seconds, l, ready ? net : undefined), { input: `${input}\n\n`, timeoutMs: (seconds + 15) * 1000, signal, onTimeout: kill, onOut: take, onText: show }).finally(() => { void docker(['rm', '-f', net], { timeoutMs: 20_000 }).catch(() => {}); });
     if (!ready) text.push('(The addresses 10.9.0.1 to 4 could not be set up, only localhost works.)');
     if (r.code === 125) throw new Error(`Docker could not start the script: ${r.output.trim().slice(-400)}`);
     const back: ScriptResult['files'] = [];

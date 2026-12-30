@@ -1,0 +1,7 @@
+{
+  "script": "$CC $CFLAGS -o noted src/noted.c\nplain 'gcc -O2 -o noted src/noted.c'\n",
+  "programs": [
+    { "name": "noted", "path": "/src/noted" },
+    { "name": "noted-plain", "path": "/plain/noted" }
+  ]
+}

@@ -59,11 +59,33 @@ The build runs in a container, on a copy of your source without its secret files
 
 `delicti fuzz --stop <run>` ends a run early.
 
+A failed build shows its first errors. `build --log <id>` shows the whole log, also while the build runs, and `build recipe.json --from <id>` goes on from what an earlier build left, even one that failed. Write `plain 'make'` in the script to get a normal build, without the memory checks, next to the checked one.
+
+### A shell in the build
+
+```sh
+delicti shell "./server -f > /work/log 2>&1 &"
+delicti shell "python3 /work/client.py" --file client.py
+```
+
+`shell` runs commands in a container that stays between commands. Your agent can start the real server there, talk to it, change the source, compile again and use gdb. It works on a copy with no way out, and it is closed when the test stops. What happens in the shell never counts as proof.
+
+### Fuzzing a running server
+
+```sh
+delicti live --example > fuzz.py
+delicti live fuzz.py --minutes 10
+```
+
+The script says how to start the server, what a good session looks like and how to send one step. `live` changes and reorders sessions, and watches for a crash, an end, silence, and memory, open files, disk or processor time that are not given back. It shortens the session that did it and goes on.
+
+A known bug stops a server before it gets any further. Correct it in a copy of the source, search in that copy, and name the unchanged program as `real`: each hit is then tried on the unchanged one. Delicti plays every hit again in clean containers, and only what comes out every time becomes a finding for you to review. [scripts/practice-daemon](https://github.com/caplanmaor/Delicti/tree/main/scripts/practice-daemon) has a small server with planted mistakes and a script that works.
+
 When it ends, it lists the functions it got only partly through, the lines it never reached and the functions that never ran.
 
 ### Research
 
-Finding bugs in a library is a loop: read the code, fuzz one part of it, write down what you learned, then dig deeper or go somewhere else. Delicti keeps that history, so a dead end can be opened again and nothing is tried twice by accident.
+For hard code you can keep a history of what was tried, so a dead end can be opened again and nothing is tried twice by accident. None of this is required.
 
 ```sh
 delicti area "Length of a name record" --at src/tinymsg.c:read_name --reach "tinymsg_parse gets the raw message"
@@ -73,16 +95,16 @@ delicti end 1 --learned "Never got past the header" --untried "Valid checksums" 
 delicti research
 ```
 
-- `recon` comes first. It reads the project's history for past security and crash fixes, looks for fixes that are only in other branches, and for a public GitHub project gathers its open reports, advisories and CVEs. It names the places in the code they point to. `recon "#199"` shows one in full. Only the public name of the project is sent, to GitHub and OSV, and `recon --offline` turns that off.
+- `recon` reads the project's history for past security and crash fixes, looks for fixes that are only in other branches, and for a public GitHub project gathers its open reports, advisories and CVEs. It names the places in the code they point to. `recon "#199"` shows one in full. Only the public name of the project is sent, to GitHub and OSV, and `recon --offline` turns that off.
 - `brief 1 --out work` gathers what a good test program for the area needs: the function, who calls it, how the project's own examples use it, what to set up and free, real example inputs, and what is already known there. It writes a recipe and a test program to start from.
 - After each `fuzz`, Delicti judges the test program by what it measured: whether it reached the real function, how fast it is, and whether the same input always does the same. It shows the check in the code that stopped the inputs.
 - `area` adds a place worth testing, and `branch <area>` adds one next to it that you noticed on the way.
 - `dig` starts a round: one question on one area. It works on a closed area too, and shows what earlier rounds learned and left untried.
 - `end` closes the round. Delicti adds what ran and how much of the function was reached, from its own records.
-- `research` shows every area, the source files nobody has looked at, and which areas are worth another look, such as one that was closed although fuzzing never reached it. `research 1` shows every round on area 1.
+- `research` shows every area, the source files without notes, and which areas are worth another look, such as one that was closed although fuzzing never reached it. `research 1` shows every round on area 1.
 - `looked` takes files off the list that need no research.
 
-Up to three builds and runs go on at once, depending on your computer, and more wait their turn. To look past a bug you already found, let the build script correct it in a copy of the file and build a second test program from that copy. Delicti recognises the copy, and counts what is seen in it for the original file.
+Up to three builds and runs go on at once, depending on your computer, and more wait their turn. A short script does not wait for them. To look past a bug you already found, let the build script correct it in a copy of the file and build a second test program from that copy. Delicti recognises the copy, and counts what is seen in it for the original file.
 
 You and an agent can use these on the same project. Agents should read `delicti guide code` first.
 
@@ -106,7 +128,9 @@ A check that is skipped, or data that goes to the wrong one, crashes nothing. A 
 delicti script poc.sh --file peer.py --shows "guest read the diary" --title "A guest reads the owner's diary" --why "src/diary.c:12 does not ask who is reading"
 ```
 
-Delicti runs the script three more times, and the words have to come out each time. Then it runs it once with `DELICTI_CONTROL=1` set. The script has to leave out the attack then, and the words must not come out. That makes it a finding that needs review. Read the script before you confirm it with `delicti approve crash <finding id>`.
+Delicti runs the script three more times, and the words have to come out each time. Then it runs it once with `DELICTI_CONTROL=1` set. The script has to leave out the attack then, and the words must not come out. That makes it a finding that needs review. When memory grows in both, print the amounts: `limits` in Delicti's `delicti_live` module plays both sides and compares them, or compares with a server nobody talks to.
+
+A crash that takes a server and several messages is recorded with `script poc.py --crash`. The script has to print the crash report, and it runs three times. Read the script before you confirm it with `delicti approve crash <finding id>`.
 
 Scripts have no way out, but they have hosts to play with: 10.9.0.1 to 10.9.0.4 and fd00::1 to fd00::4, with multicast. A server, a client and an attacker can each have an address.
 

@@ -243,7 +243,7 @@ describe('researching code from the terminal', () => {
     const home = fresh(), lib = path.resolve('scripts/practice-lib');
     const ok = async (...a: string[]) => { const r = await cli(home, a); expect([a[0], r.code, r.out]).toEqual([a[0], 0, r.out]); return r.out; };
     expect(await ok('start', '--source', lib)).toContain('guide code');
-    expect(await ok('guide', 'code')).toContain('cheapest test');
+    expect(await ok('guide', 'code')).toContain('live fuzz.py');
     expect(await ok('guide', 'code', 'more')).toContain('research_end');
     fs.writeFileSync(path.join(home, 'ideas.txt'), '# read\n- Name length | src/tinymsg.c:13 | a name of 300 bytes | twice\n2. Note length\n');
     expect(await ok('suspect', `@${path.join(home, 'ideas.txt')}`)).toContain('Written down: 1 to 2. 2 suspicions to test.');

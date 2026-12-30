@@ -273,6 +273,7 @@ export class Store {
   endBuild(id: number, b: { status: 'ok' | 'failed'; why: string; log: string; image: string | null; altered?: Altered }) {
     this.db.prepare('UPDATE native_builds SET status = ?, why = ?, log = ?, image = ?, altered = ?, ended = ? WHERE id = ?').run(b.status, b.why, b.log, b.image, JSON.stringify(b.altered ?? {}), Date.now(), id);
   }
+  setBuildRecipe(id: number, recipe: Recipe) { this.db.prepare('UPDATE native_builds SET recipe = ? WHERE id = ?').run(JSON.stringify(recipe), id); }
   dropImage(id: number) { this.db.prepare('UPDATE native_builds SET image = NULL WHERE id = ?').run(id); }
   listBuilds(): NativeBuild[] { return (this.db.prepare('SELECT * FROM native_builds ORDER BY id DESC LIMIT 200').all() as any[]).map(this.buildRow); }
   getBuild(id: number): NativeBuild | null { const r = this.db.prepare('SELECT * FROM native_builds WHERE id = ?').get(id); return r ? this.buildRow(r) : null; }

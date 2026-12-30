@@ -1,5 +1,5 @@
 export interface Program { name: string; path: string; args: string[] }
-export interface Recipe { script: string; files: Record<string, string>; programs: Program[] }
+export interface Recipe { script: string; files: Record<string, string>; programs: Program[]; /** The scripts it went on from, oldest first. */ before?: { script: string; ok: boolean }[] }
 
 /** Characters that could make text on a screen look different from what would run, such as terminal codes and reversed text. */
 const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;

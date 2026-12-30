@@ -45,12 +45,27 @@ export class Client {
   readonly said = new Set<string>();
   async call(name: string, args: Record<string, unknown> = {}): Promise<ActionResult> {
     // Silence for minutes looks like a fault. Say what it waits for.
-    const tell = /^native_(script|replay|measure|sameCause)$/.test(name) ? setTimeout(() => { void this.control('jobs').then((j: { running: string[]; waiting: string[] }) => { if (j.waiting.length) process.stderr.write(`Waiting for a free place. Running now: ${j.running.join(', ')}. To end a fuzzing run early and keep what it found: fuzz --stop <run>\n`); }).catch(() => {}); }, 4000) : null;
+    const tell = /^native_(replay|measure|sameCause)$/.test(name) ? setTimeout(() => { void this.control('jobs').then((j: { running: string[]; waiting: string[] }) => { if (j.waiting.length) process.stderr.write(`Waiting for a free place. Running now: ${j.running.join(', ')}.\n`); }).catch(() => {}); }, 4000) : null;
     let text: string;
     try { text = (await this.rpc('tools/call', { name, arguments: args })).content[0].text; } finally { if (tell) clearTimeout(tell); }
     const r = JSON.parse(text) as ActionResult & { fromTester?: { said: string }[] };
     for (const s of r.fromTester ?? []) this.said.add(s.said);
     return r;
+  }
+
+  /** Waits for work in a container and passes on what it prints meanwhile. `shown` counts the characters that were passed on. */
+  async follow<T>(what: string, work: Promise<T>, show: (text: string) => void, most = Infinity): Promise<{ result: T; shown: number }> {
+    let done = false, at = 0, shown = 0, told = false;
+    const end = work.then(() => { done = true; }, () => { done = true; });
+    const look = async () => {
+      const o = await this.control('output', { what, from: at }).catch(() => null) as { at: number; text: string; state: string } | null;
+      if (!o) return;
+      at = o.at;
+      if (o.text && shown < most) { const t = o.text.slice(0, most - shown); shown += t.length; show(t); }
+      if (o.state === 'waiting' && !told) { told = true; const j = await this.control('jobs').catch(() => null) as { running: string[] } | null; process.stderr.write(`Waiting for a free place. Running now: ${j?.running.join(', ')}.\n`); }
+    };
+    while (!done) { await Promise.race([end, new Promise((r) => setTimeout(r, 1000))]); await look(); }
+    return { result: await work, shown };
   }
 
   async running(): Promise<any | null> {

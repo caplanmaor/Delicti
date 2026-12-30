@@ -14,6 +14,7 @@ import { METHOD } from '../core/ideas.js';
 import { cloneSource, isGithubUrl } from '../core/source.js';
 import { lines, RESEARCH_GUIDE } from '../core/native/research.js';
 import { plain, recipeText } from '../core/native/recipe.js';
+import { LIVE_EXAMPLE } from '../core/native/live.js';
 import type { ActionResult } from '../core/types.js';
 import { Client } from './client.js';
 import { startDaemon } from './daemon.js';
@@ -56,6 +57,11 @@ C and C++ code (needs Docker)
   brief <area>           what you need to write its test program: code, callers, setup, examples, what is known
       --out <folder>     also write a recipe and a test program to start from
   build <recipe.json>    build the source in a sealed container. The first time, a person allows it
+      --from <build>     go on from an earlier one, also from one that failed      --log <build>  its log, also while it runs
+  shell "<command>"      a shell in what a build left. It stays between commands, and everything can be changed there
+                         Or shell <file.sh|file.py>    --file <input> (repeat)  --build <id>  --seconds 120  --fresh
+  live <script.py>       fuzz a real running server through its own protocol    --minutes 5  --file <input> (repeat)
+                         live --example prints a script to start from. fuzz --stop <run> ends it early
   replay <program> <input file>     run one input in clean containers and see whether it crashes every time
   measure <program> <ordinary input> <other inputs>   how long each takes and how much memory it needs. A small input
                          that uses up either is recorded
@@ -73,16 +79,17 @@ C and C++ code (needs Docker)
   same <finding> <other findings> --why <text>      crashes with one cause become one finding
       --fixed <program>  check that a fix stops them all    --crash <id>  a crash that has no finding
 
-Wide first, deep later
+Suspicions and scripts
   suspect @<file>        write down suspicions while you read, one a line: what may be wrong | where | cheapest test
                          Or one: suspect "<what>" --at <file:line> --test "<text>"
   suspects [--all]       the ones not tested yet, or all with how they came out
-  settle <ids> "<what the test showed>" --no, or --shown --requests <request ids>,
+  settle <ids> "<what the test showed>" --no, or --shown --requests <request ids> or --finding <id>,
                          or --untested when you never tried it
   via                    a proxy address for your own scripts, so that they are recorded and limited like send
   script <file.sh|file.py>   run your own script in a clean copy of what you built    --file <input> (repeat)
                          --seconds 60  --out <folder for what it leaves in /tmp/out>
       --shows "<words>" --title "<problem>" --why "<where, how>"   record a problem that is not a crash as a finding
+      --crash            record the crash it causes. It has to print the crash report
 
 Before you read the code
   recon                  what is already known: past fixes, open reports, advisories, fixes in other branches
@@ -305,6 +312,32 @@ async function argsOf(rest: string[]): Promise<Record<string, unknown>> {
   return out;
 }
 
+type FileArgs = string[] | undefined;
+const readFile = (f: string) => { try { return fs.readFileSync(f); } catch { throw new UsageError(`${f} cannot be read.`); } };
+const filesFrom = (list: FileArgs) => (list ?? []).flatMap((f) => (fs.existsSync(f) && fs.statSync(f).isDirectory() ? fs.readdirSync(f, { withFileTypes: true }).filter((x) => x.isFile()).map((x) => path.join(f, x.name)) : [f])).map((f) => ({ name: path.basename(f), base64: readFile(f).toString('base64') }));
+const newTag = () => randomBytes(6).toString('hex');
+const PRINTED = 30_000;
+/** Runs something that prints, and shows it as it comes. What came too late to be shown is printed at the end. */
+async function printed(kind: 'script' | 'shell', tool: string, args: Record<string, unknown>, out?: string) {
+  const tag = newTag();
+  const { result, shown } = await c.follow(`${kind} ${tag}`, c.call(tool, { ...args, tag, ...(out ? { whole: true } : {}) }), (t) => process.stdout.write(plain(t)), PRINTED);
+  const r = need(result);
+  if (!shown) say(plain(r.output) || '(it printed nothing)');
+  else if (r.output.length > PRINTED) say(`\n[...]\n${plain(r.output.slice(-PRINTED / 2))}`);
+  if (r.leftOut) say(`(${r.leftOut.toLocaleString('en')} characters were left out in the middle.${kind === 'script' ? ' --out <folder> keeps all of it as output.txt.' : ''})`);
+  return r;
+}
+async function followFuzz(fuzzId: number, live: boolean) {
+  const shown = new Set<string>(); let before = '';
+  for (;;) {
+    const f = need(await c.call('native_fuzzing', { id: fuzzId, waitSeconds: 30 })), s = f.stats;
+    for (const x of c.said) if (!shown.has(x)) { shown.add(x); say(`\n${SAID}\n  ${plain(x)}\n`); }
+    const row = s ? live ? `  ${s.seconds}s: ${plural(s.runs, 'session')}, ${s.inputs.toLocaleString('en')} steps, ${plural(s.crashes, 'hit')}. Answers: ${Object.entries(s.answers ?? {}).slice(0, 6).map(([k, n]) => `${plain(k)} ${n}`).join(', ')}` : `  ${s.seconds}s: ${s.runs.toLocaleString('en')} inputs tried, ${s.perSecond.toLocaleString('en')} a second, ${s.reached} places reached, ${plural(s.crashes, 'crash').replace(/crashs$/, 'crashes')}` : '';
+    if (row && row !== before) say(before = row);
+    if (f.status !== 'running') return f;
+  }
+}
+
 const GUIDE = () => `You are using Delicti from a terminal. Commands start with: ${launcher()}
 ${METHOD}
 
@@ -336,31 +369,37 @@ Many addresses at once: a script through "via", or bulk_save @file and bulk_run.
 
 ${INSTRUCTIONS.split('\n').filter((l) => !ONLY_AI.test(l)).join('\n')}`;
 const CODE_GUIDE = () => `You are using Delicti from a terminal, on C and C++ code. Commands start with: ${launcher()}
-${METHOD}
+Work the way you would with a plain shell: read the code, follow what looks wrong, try it on the real program. There is no list to fill in. Delicti gives you a safe place to build and run, and turns what you show into findings that hold.
 
-With Delicti:
-1. recon shows past fixes, open reports and advisories, and where they point. Look, but do not stop there: most of what is left was never reported.
-2. Read every file that touches outside input, in one go, and write the suspicions down: suspect @ideas.txt   one a line: what may be wrong | src/file.c:120 | cheapest test
-3. Build once, early, while you read: build recipe.json. Run it in the background. For code that reads files, one program that takes a file and does everything a real user of the library would do with it is enough to begin with. For code that talks to others, build an ordinary server and client on its public functions. What goes in the recipe: tools native_build. "@file" takes a text from a file next to it. Add python packages, valgrind or gdb in its script if you want them.
-4. Test the suspicions, many at once: script try.py --file sample.bin   runs your own script in a clean copy of the build, offline, for 60 seconds or up to --seconds 300. /src cannot be changed there, /tmp can. Make a valid input in it, change one thing at a time, run the program on each, print what happened. What it leaves in /tmp/out is saved with --out <folder>. It can compile more small programs too.
-   Code that talks to others (a protocol, a service, a daemon): most of its worst bugs are not crashes, and no fuzzer sees them. Write a small fake peer in Python that does one wrong thing, and look before and after: is the honest one still served, who got the data, what was accepted? There are hosts for it: 10.9.0.1 to 10.9.0.4 and fd00::1 to fd00::4, with multicast. Give the server, the honest client and the attacker one each. Play both sides: a bad client against the server, and a bad server against the client.
-5. An input that crashes: replay <program> <file> records it as a finding. One that uses up time or memory: measure <program> <ordinary> <bad>. Anything else, such as a skipped check, data for the wrong one or a service that stops answering: script poc.sh --shows "<words that come out only then>" --title "<the problem>" --why "<file:line, who can do it>". It has to leave out the attack when DELICTI_CONTROL=1 is set, and print what happened then too. Then settle the suspicion with settle 3 "what it showed" --shown, or --no.
-6. Fuzz in the background, on real examples: fuzz <program> --minutes 10 --seeds examples. It suits parsers. Do not wait for it, and do not start another when one stops finding new paths: your own questions find more.
-7. At the end, for each finding: opinion <finding> "<how outside input reaches it, and the fix>" --severity <level>, with --known <link> or --not-known "<where you looked>". One bug behind several crashes: same.
+Build and play
+  build recipe.json        in a container with memory checks. "script" is bash, run in /src, and "programs" names what it leaves:
+                           {"script": "@build.sh", "programs": [{"name": "server", "path": "/src/server"}], "files": {"x.c": "@x.c"}}
+      --from <build>       go on from an earlier build, also from one that failed. Nothing is built twice
+      plain './configure && make'   in the script: a normal gcc build of a second copy in /plain
+  build --log <build>      its log, also while it runs. A failed build shows its first errors by itself
+  shell "<command>"        a shell in what a build left, also a failed one. You are root, everything can be changed, and it stays:
+                           start the server in the background, talk to it, patch the source, compile, use gdb. Or shell x.sh --file y.py
 
-A crash is only one way to go wrong. For every input also ask:
-- Is the caller handed data that was never written? Fill the output buffers with a pattern first, and look for it afterwards.
-- Is a size, a count or an offset from the input used to reserve or index before it is checked? Negative? Multiplied past its type?
-- Does ten times the input take a hundred times as long? Does deep nesting use up the stack? Try 100,000 levels.
-- XML: a DTD, entities that refer to entities, parameter entities, a huge content model, outside files. What does the parser allow by default?
-- A part that is missing, twice, or in the wrong order. A list that points at itself. A type that does not match.
-- Does a failed open leave a file, a lock or memory behind? Does an error come out as a plain crash where an exception is promised?
-- Is it right with two threads, on two objects?
+Test a running server
+  live fuzz.py --minutes 10    plays changed sessions against the real server, in its own protocol. live --example prints a script to
+                           start from. When a bug is in the way, correct it in a copy of the source and search on in the copy, with
+                           the unchanged program as real. Every hit is tried on that one. One script for each way into the server.
+  from delicti_live import Server, limits     in a script of your own: does something small make the server hold more and more?
+Other tools: fuzz <program> (one function, libFuzzer), script <file> (clean containers. A server, a client and an attacker can have
+10.9.0.1 to 10.9.0.4), recon (past fixes and open reports), and your own scripts for everything else.
 
-For one hard function, area, dig, brief, end and research keep rounds of work with what was reached and not tried. Use them after the suspicions are tested, not before: guide code more.
-Before you finish: suspects must be empty, or say why. Use the time you were given.
-Rules: exit code 3 means a person has to act: tell them what it printed, and wait. You never confirm a crash. Do not put private code into a web search.`;
-const MORE_CODE_GUIDE = () => `The text below names tools. In the terminal: research_map and research_show are "research [area]", research_add is "area" and "branch", research_dig is "dig", research_end is "end", research_looked is "looked", research_brief is "brief", task_next is "next", notes_plan is "lookup", notes_add is "note", native_X is "X", native_sameCause is "same", findings_setOpinion is "opinion", recon_run and recon_show are "recon".
+Make it count. What you see in the shell is not proof yet:
+  replay <program> <input>                    one input that crashes
+  script poc.py --crash                       a crash that takes a server or several messages. Print the crash report
+  script poc.py --shows "<words>" --title "<problem>" --why "<file:line, who can do it>"    anything that is no crash. It has to
+                           leave out the attack when DELICTI_CONTROL=1 is set, and print what happened then too
+  measure <program> <ordinary input> <bad inputs>       time and memory that one input takes
+  opinion <finding> "<how it is reached, and the fix>" --severity <level>, with --known <link> or --not-known "<where you looked>"
+
+If memory grows in the control run as well, do not drop it: print the amounts and compare them, or compare with a server nobody talks to.
+Several things can run at once, and short scripts do not wait for builds. suspect keeps a list of suspicions if you want one, and guide code more describes rounds of work on one function. Neither is required.
+Rules: exit code 3 means a person has to act: tell them what it printed, and wait. You never confirm a finding yourself. Do not put private code into a web search. Say at the end what you did not look at.`;
+const MORE_CODE_GUIDE = () => `The text below names tools. In the terminal: research_map and research_show are "research [area]", research_add is "area" and "branch", research_dig is "dig", research_end is "end", research_looked is "looked", research_brief is "brief", task_next is "next", notes_plan is "lookup", notes_add is "note", native_X is "X", ideas_add is "suspect", native_sameCause is "same", findings_setOpinion is "opinion", recon_run and recon_show are "recon".
 An example round:
   area "Length of a name record" --at src/tinymsg.c:read_name --reach "tinymsg_parse gets the raw message" --priority high
   dig 1 "Is the length checked before the copy?"
@@ -385,7 +424,7 @@ async function approve(args: string[]) {
     say(`Request ${n} is allowed once.`);
   } else if (what === 'crash') {
     const n = int(id, 'The finding number'), f = need<any>(await c.call('findings_get', { id: n }));
-    await confirm(v.reject !== undefined ? `Reject finding ${n}: ${f.title}\nBecause: ${v.reject}` : `Finding ${n}: ${f.title}\n${f.kind === 'shown' ? `--- the script\n${plain(f.evidence.script)}\n${f.evidence.files.map((x: any) => `--- with ${plain(x.name)}\n${plain(Buffer.from(x.base64, 'base64').toString('utf8').slice(0, 6000))}\n`).join('')}--- what it printed\n` : ''}${plain(f.evidence?.trace ?? '')}\n${f.kind === 'shown' ? `--- what the control printed\n${plain(f.evidence.control)}\n` : ''}${f.agentOpinion ? `\n${plain(f.agentOpinion)}\n` : ''}${f.evidence?.changedCopy ? `\nThis was only seen in ${plain(f.evidence.changedCopy)}, which the build changed.\n` : ''}${(f.evidence?.sameCause ?? []).length ? `\nThis also covers these, which the agent says have the same cause:\n${f.evidence.sameCause.map((s: any) => `- crash ${s.crashId}, ${plain(s.title)}: ${plain(s.why)} ${plain(s.checked)}`).join('\n')}\n` : ''}Severity: ${v.severity ?? severityOf(f)}\n\nOnly confirm it if you checked both:\n- real outside input can reach this code\n- the test uses the code the way it is meant to be used`, v.reject !== undefined ? 'reject' : 'confirmed');
+    await confirm(v.reject !== undefined ? `Reject finding ${n}: ${f.title}\nBecause: ${v.reject}` : `Finding ${n}: ${f.title}\n${f.evidence?.script ? `--- the script\n${plain(f.evidence.script)}\n${(f.evidence.files ?? []).map((x: any) => `--- with ${plain(x.name)}\n${plain(Buffer.from(x.base64, 'base64').toString('utf8').slice(0, 6000))}\n`).join('')}--- what it printed\n` : ''}${plain(f.evidence?.trace ?? '')}\n${f.kind === 'shown' ? `--- what the control printed\n${plain(f.evidence.control)}\n` : ''}${f.agentOpinion ? `\n${plain(f.agentOpinion)}\n` : ''}${f.evidence?.changedCopy ? `\nThis was only seen in ${plain(f.evidence.changedCopy)}, which the build changed.\n` : ''}${(f.evidence?.sameCause ?? []).length ? `\nThis also covers these, which the agent says have the same cause:\n${f.evidence.sameCause.map((s: any) => `- crash ${s.crashId}, ${plain(s.title)}: ${plain(s.why)} ${plain(s.checked)}`).join('\n')}\n` : ''}Severity: ${v.severity ?? severityOf(f)}\n\nOnly confirm it if you checked both:\n- real outside input can reach this code\n- the test uses the code the way it is meant to be used`, v.reject !== undefined ? 'reject' : 'confirmed');
     await c.control('reviewCrash', { findingId: n, reject: v.reject, severity: v.severity });
     say(v.reject !== undefined ? `Finding ${n} is rejected.` : `Finding ${n} is confirmed.`);
   } else if (what === 'split') {
@@ -481,6 +520,8 @@ const AREA = { at: { type: 'string' }, reach: { type: 'string' }, priority: { ty
 
 /** What to go on with, after a step. */
 async function offer() {
+  // On code alone nobody is steered unasked. next still answers.
+  if (!(await c.control('info')).scope.length) return;
   const { moves, commands } = need(await c.call('task_next'));
   say(`\nWhat next? The first is what Delicti would do.\n${moves.map((m: any, i: number) => `  ${i + 1}. ${m.what}\n     ${m.why}\n     ${commands[i]}`).join('\n')}`);
 }
@@ -608,11 +649,11 @@ const commands: Record<string, (args: string[]) => Promise<unknown> | unknown> =
     if (time) say(`\n${time.used} of ${time.of} minutes used.`);
   },
   async settle(args) {
-    const { values: v, positionals: [ids, note] } = parse(args, { shown: { type: 'boolean' }, no: { type: 'boolean' }, untested: { type: 'boolean' }, requests: { type: 'string' }, reason: { type: 'string' } });
+    const { values: v, positionals: [ids, note] } = parse(args, { shown: { type: 'boolean' }, no: { type: 'boolean' }, untested: { type: 'boolean' }, requests: { type: 'string' }, finding: { type: 'string' }, reason: { type: 'string' } });
     if (!ids || !note || [v.shown, v.no, v.untested].filter(Boolean).length !== 1) throw new UsageError('settle <ids, with commas> "<what the test showed>" --no, or --shown (with --requests <request ids> for a web app), or --untested when you never tried it');
     const list = (t: string, what: string) => t.split(/[\s,]+/).filter(Boolean).map((x) => int(x, what));
-    const r = need(await c.call('ideas_settle', { ids: list(ids, 'The number of a suspicion'), shown: !!v.shown, ...(v.untested ? { untested: true } : {}), note: await value(note), ...(v.requests ? { requestIds: list(v.requests, 'A request id') } : {}), reason: v.reason ?? note.slice(0, 200) }));
-    say(`${v.shown ? `Kept as shown${r.leadId ? `, on lead ${r.leadId} with its requests` : ''}. ${r.leadId ? 'If a proof rule fits, use it now.' : 'Not a finding yet: replay, measure or script --shows makes it one.'}` : v.untested ? 'Kept as not tested.' : 'Kept as not so.'} ${plural(r.open, 'suspicion')} to test.`);
+    const r = need(await c.call('ideas_settle', { ids: list(ids, 'The number of a suspicion'), shown: !!v.shown, ...(v.untested ? { untested: true } : {}), note: await value(note), ...(v.requests ? { requestIds: list(v.requests, 'A request id') } : {}), ...(v.finding ? { findingId: int(v.finding, '--finding') } : {}), reason: v.reason ?? note.slice(0, 200) }));
+    say(`${v.shown ? `Kept as shown${r.leadId ? `, on lead ${r.leadId} with its requests` : ''}. ${r.leadId ? 'If a proof rule fits, use it now.' : v.finding ? `Finding ${v.finding} shows it.` : 'If a finding shows it, name it with --finding <id>. If there is none yet, replay, measure or script makes one.'}` : v.untested ? 'Kept as not tested.' : 'Kept as not so.'} ${plural(r.open, 'suspicion')} to test.`);
   },
   async via() {
     const { url } = await c.control('via', {}) as { url: string };
@@ -626,20 +667,45 @@ Headers you get back: X-Delicti-Request: <id>. X-Delicti: blocked, no-answer or 
 The address works until the test is stopped.`);
   },
   async script(args) {
-    const { values: v, positionals: [file] } = parse(args, { file: { type: 'string', multiple: true }, seconds: { type: 'string' }, out: { type: 'string' }, build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' }, shows: { type: 'string' }, title: { type: 'string' }, why: { type: 'string' } });
-    if (!file) throw new UsageError('script <file.sh or file.py> [--file <input, which lands next to the script>] [--seconds 60] [--out <folder>]');
+    const { values: v, positionals: [file] } = parse(args, { file: { type: 'string', multiple: true }, seconds: { type: 'string' }, out: { type: 'string' }, build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' }, crash: { type: 'boolean' }, shows: { type: 'string' }, title: { type: 'string' }, why: { type: 'string' } });
+    if (!file) throw new UsageError('script <file.sh or file.py> [--file <input, which lands next to the script>] [--seconds 60] [--out <folder>] [--crash]');
     if ([v.shows, v.title, v.why].some(Boolean) && !(v.shows && v.title && v.why)) throw new UsageError('To record what a script shows: script poc.sh --shows "<words it prints only when the problem is there>" --title "<the problem>" --why "<file:line, how outside input gets there>". It is also run with DELICTI_CONTROL=1, and has to leave out the attack then.');
-    const read = (f: string) => { try { return fs.readFileSync(f); } catch { throw new UsageError(`${f} cannot be read.`); } };
-    const files = ((v.file ?? []) as string[]).flatMap((f) => (fs.existsSync(f) && fs.statSync(f).isDirectory() ? fs.readdirSync(f, { withFileTypes: true }).filter((x) => x.isFile()).map((x) => path.join(f, x.name)) : [f])).map((f) => ({ name: path.basename(f), base64: read(f).toString('base64') }));
-    const own = read(file), py = /\.py$/i.test(file);
+    const files = filesFrom(v.file as FileArgs), own = readFile(file), py = /\.py$/i.test(file);
     if (py) files.push({ name: 'script.py', base64: own.toString('base64') });
-    const r = need(await c.call('native_script', { script: py ? 'exec python3 -u script.py' : own.toString('utf8'), files, ...(v.seconds ? { seconds: int(v.seconds, '--seconds') } : {}), ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v), ...(v.shows ? { shows: { text: v.shows, title: v.title, why: await value(v.why!) } } : {}), reason: v.reason ?? `Try ${path.basename(file)}` }));
-    say(`${r.output || '(it printed nothing)'}\n\n${r.timedOut ? 'Ended: its time was up.' : `Exit code ${r.exitCode}.`} ${r.seconds} s.${r.recorded ? `\n${r.recorded}` : ''}`);
-    if (r.files.length) {
-      if (!v.out) say(`It left ${r.files.map((f: any) => f.name).join(', ')}. Use --out <folder> to keep them.`);
-      else { fs.mkdirSync(v.out, { recursive: true }); for (const f of r.files) fs.writeFileSync(path.join(v.out, path.basename(f.name)), Buffer.from(f.base64, 'base64')); say(`Saved in ${v.out}: ${r.files.map((f: any) => f.name).join(', ')}`); }
-    }
-    return r.exitCode === 0 ? 0 : 1;
+    const r = await printed('script', 'native_script', { script: py ? 'exec python3 -u script.py' : own.toString('utf8'), files, ...(v.seconds ? { seconds: int(v.seconds, '--seconds') } : {}), ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...(v.crash ? { crash: true } : {}), ...forArea(v), ...(v.shows ? { shows: { text: v.shows, title: v.title, why: await value(v.why!) } } : {}), reason: v.reason ?? `Try ${path.basename(file)}` }, v.out);
+    say(`\n${r.timedOut ? 'Ended: its time was up.' : `Exit code ${r.exitCode}.`} ${r.seconds} s.${r.recorded ? `\n${r.recorded}` : ''}${r.noticed ? `\n${r.noticed.replace('run the script with crash, or native.replay for a single input', 'script with --crash, or replay for a single input')}` : ''}`);
+    if (r.crash) say(`${r.crash.verdict === 'reproduced' ? 'CRASH REPRODUCED, needs review' : r.crash.verdict === 'no-crash' ? 'No crash report was printed' : `Not counted (${r.crash.verdict})`}. ${r.crash.why}${r.crash.crashId ? `\nCrash ${r.crash.crashId}${r.crash.findingId ? `, finding ${r.crash.findingId}` : ''}` : ''}`);
+    if (v.out) { fs.mkdirSync(v.out, { recursive: true }); fs.writeFileSync(path.join(v.out, 'output.txt'), r.output); for (const f of r.files) fs.writeFileSync(path.join(v.out, path.basename(f.name)), Buffer.from(f.base64, 'base64')); say(`Saved in ${v.out}: ${['output.txt', ...r.files.map((f: any) => f.name)].join(', ')}`); }
+    else if (r.files.length) say(`It left ${r.files.map((f: any) => f.name).join(', ')}. Use --out <folder> to keep them.`);
+    return r.exitCode === 0 || r.crash?.verdict === 'reproduced' ? 0 : 1;
+  },
+  async shell(args) {
+    const { values: v, positionals } = parse(args, { file: { type: 'string', multiple: true }, seconds: { type: 'string' }, build: { type: 'string' }, fresh: { type: 'boolean' }, reason: { type: 'string' } });
+    if (!positionals.length) throw new UsageError('shell "<command>", or shell <file.sh or file.py> [--file <input, which lands in /work>] [--seconds 120] [--build <id>] [--fresh]');
+    const files = filesFrom(v.file as FileArgs), one = positionals.length === 1 && /\.(sh|py)$/i.test(positionals[0]) && fs.existsSync(positionals[0]) ? positionals[0] : null;
+    if (one) files.push({ name: path.basename(one), base64: Buffer.from(readFile(one).toString('utf8').replace(/\r\n/g, '\n')).toString('base64') });
+    const command = one ? `${/\.py$/i.test(one) ? 'python3 -u' : 'bash'} /work/${path.basename(one)}` : positionals.join(' ');
+    const r = await printed('shell', 'native_shell', { command, files, ...(v.seconds ? { seconds: int(v.seconds, '--seconds') } : {}), ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...(v.fresh ? { fresh: true } : {}), reason: v.reason ?? `Shell: ${command.split('\n')[0].slice(0, 120)}` });
+    if (r.fresh) process.stderr.write(`(A new shell in build ${r.buildId}. It stays until the test is stopped.)\n`);
+    if (r.timedOut) process.stderr.write('(Its time was up. More with --seconds.)\n');
+    return r.exitCode ?? 1;
+  },
+  async live(args) {
+    const { values: v, positionals: [file] } = parse(args, { example: { type: 'boolean' }, file: { type: 'string', multiple: true }, minutes: { type: 'string' }, build: { type: 'string' }, reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' } });
+    if (v.example) { say(LIVE_EXAMPLE.trimEnd()); return; }
+    if (!file) throw new UsageError('live <script.py> [--minutes 5] [--file <input>] [--build <id>]. A script to start from: live --example');
+    const minutes = v.minutes ? Number(v.minutes) : 5;
+    if (!(minutes >= 0.2 && minutes <= 60)) throw new UsageError('--minutes has to be from 0.2 to 60.');
+    const name = path.basename(file).replace(/\.py$/i, '').replace(/[^\w.-]/g, '-').slice(0, 40) || 'live';
+    const { fuzzId, note } = need(await c.call('native_live', { name, script: readFile(file).toString('utf8').replace(/\r\n/g, '\n'), files: filesFrom(v.file as FileArgs), minutes, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v), reason: v.reason ?? `Fuzz a running server: ${name}` }));
+    say(`Run ${fuzzId}: ${name}, ${minutes} minutes.${note ? ` ${note}` : ''}`);
+    const f = await followFuzz(fuzzId, true), t = f.testProgram, log = need(await c.call('native_fuzzing', { id: fuzzId, logLines: 2000 })).log as string | undefined;
+    say(`\n${f.status === 'done' ? 'Done.' : 'Failed.'} ${f.why}`);
+    if (f.status !== 'done') { say(plain(log ?? '').slice(-6000)); return 1; }
+    if (t.mend.length) say(`The script: ${t.verdict.toUpperCase()}.${t.mend.map((m: string) => `\n  ${m}`).join('')}`);
+    const hits = (log ?? '').split('\n').filter((l) => !l.startsWith('DELICTI-LIVE {') && l !== '--- error output ---').join('\n').trim();
+    if (hits) say(`\n${plain(hits).slice(0, 12_000)}`);
+    return 0;
   },
   watch,
   async steer(args) {
@@ -682,22 +748,23 @@ The address works until the test is stopped.`);
   },
   'access-test': accessTest,
   async build(args) {
-    const { values: v, positionals: [file] } = parse(args, { reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' }, approval: { type: 'string' } });
+    const { values: v, positionals: [file] } = parse(args, { reason: { type: 'string' }, area: { type: 'string' }, lead: { type: 'string' }, approval: { type: 'string' }, from: { type: 'string' }, log: { type: 'string' }, lines: { type: 'string' } });
+    if (v.log !== undefined) { const b = need(await c.call('native_builds', { id: int(v.log, '--log'), logLines: v.lines ? int(v.lines, '--lines') : 200 })); say(`${b.log || '(nothing yet)'}\n\nBuild ${b.id}: ${b.status}. ${b.why}${b.errors?.length ? `\nThe first errors:\n${b.errors.join('\n')}` : ''}`); return b.status === 'failed' ? 1 : 0; }
     if (!file) throw new UsageError('build <recipe.json>. What goes in it: tools native_build');
     let recipe: Record<string, unknown>;
     try { recipe = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) { throw new UsageError(`${file} could not be read as JSON: ${(err as Error).message}`); }
     // Code is easier to write in a file of its own than inside JSON.
     const load = (t: unknown) => { if (typeof t !== 'string' || !/^@[^\n]+$/.test(t)) return t; try { return fs.readFileSync(path.resolve(path.dirname(file), t.slice(1)), 'utf8').replace(/\r\n/g, '\n'); } catch { throw new UsageError(`${file} names ${t.slice(1)}, which cannot be read.`); } };
     recipe = { ...recipe, script: load(recipe.script), ...(recipe.files && typeof recipe.files === 'object' ? { files: Object.fromEntries(Object.entries(recipe.files).map(([k, t]) => [k, load(t)])) } : {}) };
-    const { buildId } = need(await c.call('native_build', { ...recipe, reason: v.reason ?? 'Build the source', ...forArea(v), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
+    const { buildId } = need(await c.call('native_build', { ...recipe, ...(v.from ? { from: int(v.from, '--from') } : {}), reason: v.reason ?? 'Build the source', ...forArea(v), ...(v.approval ? { approvalId: int(v.approval, '--approval') } : {}) }));
     const l = need(await c.call('native_limits'));
     const j = await c.control('jobs');
-    if (j.waiting.includes(`build ${buildId}`)) say(`Build ${buildId} waits for a free place. Running now: ${j.running.join(', ')}. To end a fuzzing run early and keep what it found: fuzz --stop <run>`);
-    say(`Build ${buildId} started, with ${l.memoryMb} MB of memory, ${l.cpus} CPUs and ${l.buildMinutes} minutes at most. More compilers at once than memory allows end with "Killed".${buildId === 1 ? ' The first one also prepares the compilers, which takes a few minutes.' : ''}`);
+    if (j.waiting.includes(`build ${buildId}`)) say(`Build ${buildId} waits for a free place. Running now: ${j.running.join(', ')}.`);
+    say(`Build ${buildId} started, with ${l.memoryMb} MB of memory, ${l.cpus} CPUs and ${l.buildMinutes} minutes at most. To see its log meanwhile: build --log ${buildId}. More compilers at once than memory allows end with "Killed".${buildId === 1 ? ' The first one also prepares the compilers, which takes a few minutes.' : ''}`);
     for (;;) {
       const b = need(await c.call('native_builds', { id: buildId, waitSeconds: 60, logLines: 60 }));
       if (b.status === 'running') continue;
-      say(b.status === 'ok' ? `Build ${buildId}: ${b.why}` : `${b.log}\n\nBuild ${buildId} failed. ${b.why}`);
+      say(b.status === 'ok' ? `Build ${buildId}: ${b.why}` : `${b.log}\n\nBuild ${buildId} FAILED. ${b.why}${b.errors.length ? `\nThe first errors:\n${b.errors.join('\n')}` : ''}\nAll of its log: build --log ${buildId} --lines 2000.${b.image ? ` Look around in it: shell "<command>" --build ${buildId}. Go on from where it got: build <recipe.json> --from ${buildId}` : ''}`);
       return b.status === 'ok' ? 0 : 1;
     }
   },
@@ -734,13 +801,9 @@ The address works until the test is stopped.`);
       for (const f of files) if (own.length < 500 && fs.statSync(f).size <= 1_000_000) own.push(fs.readFileSync(f).toString('base64'));
     }
     const { fuzzId, startingInputs, note } = need(await c.call('native_fuzz', { program, minutes, seeds: inSource, inputs: own, reason: v.reason ?? `Fuzz ${program}`, ...(v.build ? { buildId: int(v.build, '--build') } : {}), ...forArea(v) }));
-    const shown = new Set<string>();
     say(`Fuzzing ${program} for ${minutes} minutes from ${plural(startingInputs, 'starting input')}. Run ${fuzzId}.${note ? ` ${note}` : ''}`);
-    for (;;) {
-      const f = need(await c.call('native_fuzzing', { id: fuzzId, waitSeconds: 30 }));
-      for (const s of c.said) if (!shown.has(s)) { shown.add(s); say(`\n${SAID}\n  ${plain(s)}\n`); }
-      if (f.stats) say(`  ${f.stats.seconds}s: ${f.stats.runs.toLocaleString('en')} inputs tried, ${f.stats.perSecond.toLocaleString('en')} a second, ${f.stats.reached} places reached, ${plural(f.stats.crashes, 'crash').replace(/crashs$/, 'crashes')}`);
-      if (f.status === 'running') continue;
+    {
+      const f = await followFuzz(fuzzId, false);
       say(`${f.log ? `${f.log}\n` : ''}\n${f.status === 'done' ? 'Done.' : 'Failed.'} ${f.why}`);
       const t = f.testProgram;
       if (t) {
@@ -843,8 +906,8 @@ The address works until the test is stopped.`);
     if (v.out) { fs.writeFileSync(v.out, md, 'utf8'); say(`Saved ${path.resolve(v.out)}`); } else say(md);
     // Early stopping is the most common way to miss something, so what is left is said once more, at the moment it is easy to stop.
     const left = need<{ left: string[] }>(await c.call('leads_coverage')).left, { time } = need(await c.call('ideas_list'));
-    if (time && time.used < time.of * 0.8) say(`\nYou have used ${time.used} of ${time.of} minutes. Do not stop here: read what you have not read, write down more suspicions, and test them.`);
-    if (left.length) say(`\nThe report says what was not done: ${left.join(', ')}. If you were given more time than you used, go on: test the suspicions that are left, read the code nobody has read, write down more, and report again. The checks that are left are the least of it.`);
+    if (time && time.used < time.of * 0.8) say(`\nYou have used ${time.used} of ${time.of} minutes. The rest is yours too.`);
+    if (left.length) say(`\nThe report says what was not done: ${left.join(', ')}.`);
   },
   guide: ([part, more]) => say(part === 'code' ? (more === 'more' ? MORE_CODE_GUIDE() : CODE_GUIDE()) : part === 'more' ? MORE_GUIDE() : part === 'ai' ? INSTRUCTIONS.split('\n').filter((l) => ONLY_AI.test(l)).join('\n') : GUIDE()),
   async tools([name]) {

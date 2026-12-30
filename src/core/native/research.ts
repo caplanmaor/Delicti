@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Engine } from '../engine.js';
 import type { Note } from '../steer.js';
 import { ideasOf } from '../ideas.js';
-import { briefOf, gradeRun, PROGRAM_RULES, type Grade } from './workshop.js';
+import { briefOf, gradeRun, type Grade } from './workshop.js';
 import { maybeKnown, reconOf } from '../recon.js';
 import { codeFiles, inside, type SourceRoot } from '../source.js';
 import type { CodeArea, NativeFuzz, Round } from '../store.js';
@@ -12,28 +12,22 @@ import { actorLabel, BlockedError, type Actor, type Lead } from '../types.js';
 import type { Reached } from './sandbox.js';
 
 /** How an agent does low-level research with Delicti. Tool names are the ones agents call. */
-export const RESEARCH_GUIDE = `Researching C and C++ code is a loop: read, run, write down what you learned, then go deeper or somewhere else. Delicti keeps every round, so nothing is tried twice by accident and a dead end can be opened again.
+export const RESEARCH_GUIDE = `Work the way you would with a plain shell. Read the code, follow what looks wrong, and try it on the real program. Nothing below has an order, and no list has to be filled in.
 
-0. Recon. Call recon_run first: it gathers past fixes, open reports, advisories and fixes that are only in other branches, and names the places they point to. For the best of them read the item with recon_show, then the code as it is now, and ask three things. Is the fix complete? Was the same mistake made in a function next to it? Can the fixed place be reached another way? Add an area for each that you cannot answer. An open report that already describes a crash is a known problem: do not spend a round finding it again, look for what it left out.
-1. Survey. Read before you build. Look for where outside input enters (network, files, arguments, callbacks) and follow it. Add an area with research_add for each place worth testing: parsers, lengths and counts taken from input, copies, index arithmetic, sizes that are multiplied, objects that are freed or reused, state that depends on message order. Give the file and function, and in \`reach\` say how outside input gets there. If you cannot say how, find out first. Name the files you read that hold nothing of interest with research_looked, with a reason. research_map shows the files nobody has looked at.
-2. First write down every suspicion you had while reading, ten to forty of them, with ideas_add, each with its cheapest test. Make one working build early, and try them many at a time with native_script: a script of your own, offline, next to the programs you built. Settle each with ideas_settle. This finds more than going deep on the first idea. Only then pick the areas that need more, and start a round with research_dig. A round is one question you can answer, such as "can the length byte at line 40 go past the buffer".
-3. Read the code for that question, and get the briefing with research_brief. Then write a test program that calls this area the way a real user of the library does, with the state it expects. Start from a real example of the input. Keep it narrow: one program for one area finds more than one for everything. Build with native_build, then run native_fuzz with the area as \`leadId\`. For one input you built by hand, use native_replay. Several runs can go on at once.
-   Build inputs by hand first. When reading gave you an idea, a small file made for exactly that idea answers in seconds what fuzzing may never reach, above all in formats with a checksum, compression, XML or many parts that must agree. Write a short script that makes a valid example and changes one thing at a time. Fuzz to search where you have no idea yet, and stop when new paths have dried up.
-   When the code talks to another program, write a small fake peer with native_script instead, one wrong step at a time, with the server, the honest client and the attacker on addresses of their own (10.9.0.1 to 10.9.0.4). Compare before and after, and record what is no crash with \`shows\`.
-   A memory error is only one way to go wrong. For each input also ask: does the caller get data that was never written (fill the output buffers with a pattern first and look for it afterwards)? Is a size or a count from the input used to reserve memory before it is checked? Does ten times the input take a hundred times as long? native_measure answers both: give it an ordinary input and the suspicious ones, and what uses up its time or memory is recorded. Does deep nesting use up a small stack? Does a failed open leave a file or a lock behind? Does an error come out as something the caller does not expect, such as a plain crash where an exception is promised? Is it still right when two threads use it, if the documentation allows that? With XML, try entities that refer to entities, a DTD, and very deep or very wide elements.
-4. Look at what was reached, not only at crashes. native_fuzzing says whether the test program was any good, what to mend, and which check in the code stopped the inputs. It also says how much of the area's function ran and which lines did not. If a check stops the input, such as a checksum, a magic number or a length, read it, then give better starting inputs or build past it in the test program and say so. "No crash" where the code was never reached says nothing.
-5. End the round with research_end: what you read, what you learned, and what was not tried. Be exact, because this is what the next person or agent starts from. "20 minutes, never got past the checksum" is useful. "No bugs" is not.
-6. Then choose: dig again with a new question, branch with research_add and \`fromId\` when you noticed something next to it, or close the area with \`close\` and move on. Close an area when you can say why more work there is not worth it.
-7. When an area gives you nothing, go to the next one, and come back when you learned something that changes it. research_map lists areas worth another look, with why.
+What you have:
+- native_build builds the source in a container with memory checks. Go on from an earlier build with \`from\`, also from one that failed. "plain" in its script makes a normal build next to it.
+- native_shell is a shell in what a build left, and it stays between calls: start the server, talk to it, change the source, compile again, use gdb.
+- native_live fuzzes a real running server through its own protocol. Correct each bug you find in a copy of the source and search on in that copy, with the unchanged program as \`real\`.
+- native_fuzz fuzzes one function with libFuzzer. native_script runs a script in clean containers, with a server, a client and an attacker on 10.9.0.1 to 10.9.0.4.
+- recon_run gathers past fixes and open reports, and recon_show looks through them.
 
-After each step ask task_next what to go on with, and tell the tester in one or two plain sentences what the step showed, also when you work alone. When you meet a format, a protocol or a kind of bug you have not worked on here, notes_plan says what to find out online. Do it before you plan the test, use your own web search, and keep what changes your plan with notes_add.
+How a problem becomes a finding, always on a clean build and never in the shell:
+- one input that crashes: native_replay. A crash that takes a server and several messages: native_script with crash.
+- anything else, such as a skipped check, data for the wrong one, a server that stops answering or memory that only grows: native_script with shows, or native_measure for one input.
+- Say with findings_setOpinion how outside input gets there, how bad it is, what fixes it and whether it is public. Several crashes with one cause: native_sameCause. You never confirm one, the tester does.
 
-When a crash reproduces, read the code at the crash. Say with findings_setOpinion how outside input reaches it, whether the test program broke a rule of the library, and what would fix it, and give the severity you would. Then look for the same mistake elsewhere and branch into it. You never confirm a crash: the tester does.
-A known crash stops the fuzzer from getting further. Correct it in a copy of the file under /src, build a program from the copy next to the normal one, and go on with that. When crashes have one cause, put them under one finding with native_sameCause, and name the program that holds the fix. A crash seen only in the copy still has to be replayed on the code as it is.
-Find out whether each finding is already known, before anybody spends time on reporting it. recon_show with \`text\` set to the function looks through everything that was gathered. Read what matches: the same function is not yet the same bug. When nothing matches, search the web for the function name and the project, and never put private code in a search. Say what you found with \`known\` in findings_setOpinion, also when you could not check.
-${PROGRAM_RULES}
-
-Do not report until every area was worked on or closed and every source file was looked at, or say plainly what is left.`;
+If you want to keep notes on a hard function: research_add, research_dig and research_end keep rounds of work, research_brief gathers what a test program for it needs, and ideas_add keeps suspicions. None of them is required.
+A test program has to use the library as a real user does, or its crash says nothing. Never put private code into a web search. Say at the end what you did not look at.`;
 
 export interface AreaView extends CodeArea {
   id: number; parentId: number | null; title: string; author: string;
@@ -98,7 +92,7 @@ export function areasOf(e: Engine): AreaView[] {
     if (state === 'open' || state === 'closed') {
       const latest = runs[0], s = latest?.stats, what = a.fn ? bare(a.fn) : a.file;
       if (!worked.length && !replays) again.push(latest ? `its fuzzing never ran: ${latest.why.split('. ')[0]}` : 'it was read, but nothing was run');
-      else if (worked.length && !got && all.size && !crashedIn) again.push(`no test program contains ${what}`);
+      else if (worked.some((f) => !f.program.startsWith('live:')) && !got && all.size && !crashedIn) again.push(`no test program contains ${what}`);
       else if (got && !got.covered && !crashedIn) again.push(own.length ? `no input that ended normally reached ${what}. What a crashing input reaches cannot be measured` : `no input ever reached ${what}`);
       else if (got?.covered && got.covered < got.total * 0.6) again.push(`only ${got.covered} of ${got.total} parts of ${what} were reached. Not reached: ${lines(got.unreached)}`);
       if (latest?.status === 'done' && s?.lastGain !== undefined && s.seconds >= 30 && s.lastGain > s.seconds * 0.8) again.push(`fuzzing still reached new code when its ${Math.max(1, Math.round(minutesOf(latest)))} minutes ended`);
@@ -143,12 +137,12 @@ export function filesOf(e: Engine): { total: number; left: { source: string; fil
 export function unfinishedResearch(e: Engine): { short: string[]; tell: string } | null {
   const areas = areasOf(e);
   if (!areas.length) return null;
-  const { left } = filesOf(e), idle = areas.filter((a) => a.state === 'not started'), going = areas.filter((a) => a.state === 'working' || a.state === 'fuzzing'), undecided = areas.filter((a) => a.state === 'open');
+  const idle = areas.filter((a) => a.state === 'not started'), going = areas.filter((a) => a.state === 'working' || a.state === 'fuzzing'), undecided = areas.filter((a) => a.state === 'open');
   const bare = e.store.kvGet<SourceRoot[]>('sources', []).filter((s) => !reconOf(e, s.name));
   const crashed = e.store.listFindings().filter((f) => f.kind === 'crash'), unsaid = crashed.filter((f) => !(f.evidence as { agent?: { known?: unknown } }).agent?.known);
   const name = (a: AreaView) => `area ${a.id} (${a.title})`;
   const n = (list: unknown[], one: string) => `${list.length} ${one}${list.length === 1 ? '' : 's'}`;
-  const short = [idle.length ? `${n(idle, 'code area')} not started` : '', going.length ? `${n(going, 'round')} not ended` : '', undecided.length ? `${n(undecided, 'code area')} neither closed nor finished` : '', left.length ? `${n(left, 'source file')} not looked at` : '', unsaid.length ? `${n(unsaid, 'crash finding')} not checked against known bugs` : '', bare.length ? 'past problems not looked up' : ''].filter(Boolean);
+  const short = [idle.length ? `${n(idle, 'code area')} not started` : '', going.length ? `${n(going, 'round')} not ended` : '', undecided.length ? `${n(undecided, 'code area')} neither closed nor finished` : '', unsaid.length ? `${n(unsaid, 'crash finding')} not checked against known bugs` : '', bare.length ? 'past problems not looked up' : ''].filter(Boolean);
   if (!short.length) return null;
   return { short, tell: [
     bare.length ? 'Gather what is already known about this project with recon_run.' : '',
@@ -156,7 +150,6 @@ export function unfinishedResearch(e: Engine): { short: string[]; tell: string }
     idle.length ? `Not started: ${idle.slice(0, 20).map(name).join(', ')}.` : '',
     undecided.length ? `Dig again with research_dig, or close with research_end: ${undecided.slice(0, 20).map(name).join(', ')}.` : '',
     unsaid.length ? `Say with findings_setOpinion whether these are already known: finding ${unsaid.map((f) => { const m = maybeKnown(e, f); return `${f.id}${m.length ? ` (compare with ${m.slice(0, 3).map((x) => `${x.ref}, ${x.state}: ${x.title.slice(0, 80)}`).join('; ')})` : ''}`; }).join(', ')}.` : '',
-    left.length ? `Read these and add areas, or name them with research_looked: ${left.slice(0, 30).map((f) => f.file).join(', ')}${left.length > 30 ? ` and ${left.length - 30} more` : ''}.` : '',
   ].filter(Boolean).join(' ') };
 }
 

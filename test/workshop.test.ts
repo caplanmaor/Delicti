@@ -84,6 +84,11 @@ describe('helping to write a test program', () => {
     expect(gradeOf(f({ perSecond: 40 }), o).verdict).toBe('weak');
     expect(gradeOf(f({ steady: false }), o).mend[0]).toMatch(/did not take the same way twice/);
     expect(gradeOf({ status: 'failed', why: 'x', stats: null } as any, o).verdict).toBe('broken');
+    const live = (answers: Record<string, number>, seen = {}) => gradeOf({ ...f({ runs: 90, answers, seen } as any), program: 'live:x' } as any, o);
+    expect(live({ OK: 60, NO: 9, '(TimeoutError)': 5 })).toMatchObject({ verdict: 'sound' });
+    expect(live({ OK: 60, '(TimeoutError)': 40 }).mend).toEqual([expect.stringContaining('40 of 100 steps got no answer')]);
+    expect(live({ OK: 60, '(TimeoutError)': 40 }, { hang: 2 }).mend).toEqual([]);
+    expect(live({ OK: 90 }).verdict).toBe('broken');
   });
   it('gives the briefing to agents once there is source code', async () => {
     const e = new Engine(':memory:');
